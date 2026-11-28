@@ -14,7 +14,8 @@ canvas projections.
 | `src/app/useGameHotkeys.ts` | Screen-aware shortcuts and remappable game bindings |
 | `src/game/core/` | Character profiles, session coordination and service actions |
 | `src/game/systems/` | ATB, inventory transactions and economy |
-| `src/game/world/world.ts` | ROT maps, FOV, lighting, paths, names, schedulers and Miniplex index |
+| `src/game/world/world.ts` | ROT maps, FOV, lighting, paths, names and schedulers |
+| `src/game/ecs/map-entities.ts` | Active Miniplex world, landmark and enemy lookup, and resident movement |
 | `src/game/world/movement.ts` | Continuous player motion, swept collision and click routes |
 | `src/game/world/ldtk-town.ts` | Town terrain, spawn and landmark import from the LDtk project |
 | `src/game/content/` | Skill, enemy, item data and Ink continuation adapter |
@@ -32,7 +33,14 @@ canvas projections.
 | `tools/web/pack-assets.mjs` | Reproducible original asset copy, Pixi atlas and hash manifest |
 | `tests/web/` | Vitest and fast-check model and adapter checks |
 
-Miniplex indexes transient world entities. ROT map generation isolates its
+Each session creates a Miniplex world when a character opens a map. Landmark
+queries power Nearby and click-to-approach. Enemy clicks resolve against live
+entities that are synchronized by saved ID after each successful commit. The
+roaming system moves resident entities in spawn order and publishes their
+positions to the canvas. Reopening a character or changing maps rebuilds the
+world from the saved map and authored resident spawns.
+
+ROT map generation isolates its
 global RNG state. The LDtk importer translates authored towns into the same
 map representation used by pathfinding and rendering. Renderer objects and
 GSAP timelines stay outside saved profiles. React consumes projections and

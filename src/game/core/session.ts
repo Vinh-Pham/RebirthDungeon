@@ -55,7 +55,6 @@ import {
 import {
   advanceWorldActors,
   cellAt,
-  createEntities,
   createTown,
   doorBlocked,
   findPath,
@@ -74,7 +73,8 @@ import {
 } from "../world/world";
 import { distance, fitsAt, inEnemyReach, pursuePlayer, moveThrough, pointToward, walkingRoute } from "../world/movement";
 import { legacyDoorBlocked } from "../world/legacy-threshold";
-import { residentRoamSeconds, roamTownResidents } from "../world/town-residents";
+import { MapEntities } from "../ecs/map-entities";
+import { residentRoamSeconds } from "../world/town-residents";
 import { roamTownWolves, spawnTownWolves, wolfRespawnMs, wolfRoamSeconds } from "../world/town-wolves";
 import {
   arrive,
@@ -347,12 +347,10 @@ export class GameSession {
   private wildlifeStep = 0;
   private residentTime = 0;
   private residentStep = 0;
-  private townResidents = noTownResidents;
+  private entities?: MapEntities;
   private mapView?: MapView;
   private readonly pendingSwordSwings = new WeakMap<Profile, Point>();
   private swordSwing?: Point;
-  private indexedMap?: WorldMap;
-  private entities?: ReturnType<typeof createEntities>;
   private settings = structuredClone(defaultSettings);
   private busy = false;
   private error = "";
@@ -423,10 +421,10 @@ export class GameSession {
     if (reopen || map?.id !== previousMap?.id || map?.generator !== previousMap?.generator) {
       this.clearMovement();
       this.swordSwing = undefined;
-      this.townResidents = map?.residentSpawns ?? noTownResidents;
+      this.entities = map ? new MapEntities(map) : undefined;
       this.residentTime = 0;
       this.residentStep = 0;
-    }
+    } else if (map) this.entities?.syncEnemies(map.enemies);
     this.profile = record;
     this.walkingPosition = undefined;
     this.checkpointElapsed = 0;
@@ -574,16 +572,8 @@ export class GameSession {
       }
     : undefined;
 
-  private nearby(p: Profile, radius = 1) {
-    if (!p.map || this.combat?.active) return undefined;
-    if (p.map !== this.indexedMap) {
-      this.indexedMap = p.map;
-      this.entities = createEntities(p.map);
-    }
-    return this.entities?.entities
-      .flatMap((entity) => (entity.landmark ? [entity.landmark] : []))
-      .filter((place) => distance(place, p.position) <= radius)
-      .sort((a, b) => distance(a, p.position) - distance(b, p.position))[0];
+  private nearby(position: Point) {
+    if (!this.combat?.active) return this.entities?.nearestLandmark(position, 1);
   }
 
   private details(p?: Profile, panel = this.panel): GameView["details"] {
@@ -721,7 +711,7 @@ export class GameSession {
     const subtitle = p?.map?.subtitle ? ` · ${p.map.subtitle}` : "";
     const battle = this.combat;
     const participants = p && battle?.active ? encounterEnemies(p) : [];
-    const nearby = p ? this.nearby(p) : undefined;
+    const nearby = p ? this.nearby(p.position) : undefined;
     const stats = p ? this.battleStats(p) : undefined;
     if (!this.mapView && p?.map && this.screen === "world") {
       const visible = p.location === "threshold" ? visibleCells(p.map, cellAt(p.position)) : undefined;
@@ -738,7 +728,7 @@ export class GameSession {
     const windows = this.panels.map((id) => ({ id, details: this.details(p, id) }));
     this.store.setState({
       mapView: this.screen === "world" ? this.mapView : undefined,
-      townResidents: this.screen === "world" ? this.townResidents : noTownResidents,
+      townResidents: this.screen === "world" && this.entities ? this.entities.residentPositions : noTownResidents,
       view: {
         screen: this.screen,
         busy: this.busy,
@@ -1155,9 +1145,7 @@ export class GameSession {
   }
 
   private findEnemyInMap(p: Profile, enemyId: string): MapEnemy | undefined {
-    const map = p.map;
-    if (!map) return undefined;
-    const direct = map.enemies.find((enemy) => enemy.id === enemyId);
+    const direct = this.entities?.enemyById(enemyId);
     if (direct) return direct;
     if (this.combat && /^\d+$/.test(enemyId)) {
       return encounterEnemies(p)[Number(enemyId)];
@@ -1377,7 +1365,7 @@ export class GameSession {
     )
       return;
     const cell = cellAt(target);
-    const enemy = p.map.enemies.find((actor) => distance(actor, cell) === 0);
+    const enemy = this.entities?.enemyAt(cell);
     if (enemy) {
       this.actions.clickAttack(enemy.id);
       return;
@@ -1385,7 +1373,7 @@ export class GameSession {
     if (!this.movementFactor) return;
     this.clearMovement();
     if (!walkable(p.map, cell.x, cell.y)) return;
-    const landmark = p.map.landmarks.find((place) => distance(place, cell) === 0);
+    const landmark = this.entities?.nearestLandmark(cell, 0);
     if (landmark && !this.combat) this.approach(p, landmark);
     else this.route = walkingRoute(p.map, p.position, target) ?? [];
   };
@@ -1561,7 +1549,7 @@ export class GameSession {
       if (this.mapView) {
         this.mapView = { ...this.mapView, position };
         const view = this.store.getState().view;
-        const nearby = this.nearby({ ...p, position })?.name;
+        const nearby = this.nearby(position)?.name;
         this.store.setState(
           nearby === view.nearby ? { mapView: this.mapView } : { mapView: this.mapView, view: { ...view, nearby } },
         );
@@ -1592,10 +1580,8 @@ export class GameSession {
   private tickTownResidents(p: Profile, dt: number) {
     if (!p.map?.residentSpawns?.length || (this.residentTime += dt) < residentRoamSeconds) return;
     this.residentTime %= residentRoamSeconds;
-    const next = roamTownResidents(p.map, this.townResidents, p.position, p.seed, ++this.residentStep);
-    if (next === this.townResidents) return;
-    this.townResidents = next;
-    this.store.setState({ townResidents: next });
+    if (this.entities?.roamResidents(p.map, p.position, p.seed, ++this.residentStep))
+      this.store.setState({ townResidents: this.entities.residentPositions });
   }
 
   private regenerate(p: Profile, dt: number) {
@@ -1719,7 +1705,7 @@ export class GameSession {
       this.saveWalkingPosition();
       return;
     }
-    const place = target ?? this.nearby(p);
+    const place = target ?? this.nearby(p.position);
     const door = p.map.doors?.find((entry) => distance(entry, p.position) <= 1);
     if (place?.id === "return" && p.room === 1) {
       this.openService(place);
@@ -2240,6 +2226,7 @@ export class GameSession {
         await this.saves.delete(id, record.revision);
         this.records = this.records.filter((item) => item.id !== id);
         if (this.profile?.id === id) {
+          this.entities = undefined;
           this.profile = undefined;
           this.combat = undefined;
         }
@@ -2331,7 +2318,7 @@ export class GameSession {
       if (distance(p.position, mapEnemy) <= 1) {
         this.update(
           (candidate) => {
-            const target = this.findEnemyInMap(candidate, mapEnemy.id);
+            const target = candidate.map?.enemies.find((enemy) => enemy.id === mapEnemy.id);
             if (target) this.engageAndAttack(candidate, target);
           },
           () => {

@@ -1,5 +1,4 @@
 import * as ROT from "rot-js";
-import { World } from "miniplex";
 
 export { createLdtkTown as createTown } from "./ldtk-town";
 
@@ -235,24 +234,6 @@ export function generateName(seed: number): string {
     ["Lantern", "Spindle", "Cinder", "Threshold", "Ilex", "Nera", "Venn"].forEach((name) => generator.observe(name));
     return generator.generate().slice(0, 24);
   });
-}
-export interface WorldEntity {
-  id: string;
-  position: Point;
-  landmark?: Landmark;
-  enemy?: MapEnemy;
-}
-export function createEntities(map: WorldMap): World<WorldEntity> {
-  const world = new World<WorldEntity>();
-  map.landmarks.forEach((landmark, i) =>
-    world.add({
-      id: `${landmark.id}-${i}`,
-      position: { x: landmark.x, y: landmark.y },
-      landmark,
-    }),
-  );
-  map.enemies.forEach((enemy) => world.add({ id: enemy.id, position: { x: enemy.x, y: enemy.y }, enemy }));
-  return world;
 }
 export const THRESHOLD_ROOM_COUNT = 6;
 export const THRESHOLD_GENERATOR = "arena-six-room-v1";

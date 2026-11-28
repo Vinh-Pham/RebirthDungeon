@@ -135,8 +135,9 @@ Each window remembers its position until the page reloads. See [game windows](wm
 Original art, fonts and Ink stories are packed for the web build. The game
 runs silently, with WAV originals kept in the source assets. ROT modules
 provide procedural maps, paths, visibility, lighting,
-name generation and speed/action scheduling. Miniplex, Zustand projections
-and GSAP presentation are integrated.
+name generation and speed/action scheduling. Miniplex tracks landmarks, enemies and
+roaming residents on the active map. Zustand publishes their UI projections
+and GSAP handles presentation.
 
 The model journey checks automatic gate opening, retained exploration, and
 reload during a run. It clears all six rooms, collects the Signal Cache,

@@ -3,7 +3,8 @@ import { expect, it, vi } from "vitest";
 import { arrive, newProfile, type Profile } from "../../src/game/core/profile";
 import { GameSession } from "../../src/game/core/session";
 import { GameDatabase, SaveService } from "../../src/game/persistence";
-import { residentRoamSeconds, roamTownResidents } from "../../src/game/world/town-residents";
+import { MapEntities } from "../../src/game/ecs/map-entities";
+import { residentRoamSeconds } from "../../src/game/world/town-residents";
 import { createTown, key, occupied, type TownResident } from "../../src/game/world/world";
 
 it("roams all ten residents deterministically on free exterior tiles near their homes", () => {
@@ -14,11 +15,15 @@ it("roams all ten residents deterministically on free exterior tiles near their 
   expect(homes.every((home) => !occupied(town, home))).toBe(true);
   expect(createTown("spindle_hollow").residentSpawns).toBeUndefined();
 
+  const scene = new MapEntities(town);
+  const replay = new MapEntities(town);
   let residents: readonly TownResident[] = homes;
   const moved = new Set<string>();
   for (let step = 1; step <= 30; step++) {
-    const next = roamTownResidents(town, residents, town.entry, 42, step);
-    expect(next).toEqual(roamTownResidents(town, residents, town.entry, 42, step));
+    scene.roamResidents(town, town.entry, 42, step);
+    replay.roamResidents(town, town.entry, 42, step);
+    const next = scene.residentPositions;
+    expect(next).toEqual(replay.residentPositions);
     expect(new Set(next.map(({ x, y }) => key(x, y))).size).toBe(10);
     for (const [index, resident] of next.entries()) {
       const previous = residents[index];
@@ -77,8 +82,12 @@ it("shows and moves ambient residents without saving their positions or blocking
     const saved = await saves.load("walker");
 
     session.tick(residentRoamSeconds);
-    expect(state().townResidents).not.toEqual(spawns);
+    const roaming = state().townResidents;
+    expect(roaming).not.toEqual(spawns);
     expect(await saves.load("walker")).toEqual(saved);
+    session.actions.assignSkillSlot(0, "combat_mastery");
+    await vi.waitFor(() => expect(state().view.skillSlots[0]).toBe("combat_mastery"), { interval: 1 });
+    expect(state().townResidents).toBe(roaming);
     const reopened = new GameSession(saves);
     await reopened.initialize();
     expect(reopened.store.getState().townResidents).toEqual(spawns);
