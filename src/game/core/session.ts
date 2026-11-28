@@ -1,4 +1,6 @@
 import Alea from "alea";
+import { throttle } from "@tanstack/pacer";
+import type { DebugCommand } from "../../dev/commands";
 import { addPouch, pouchKind, pouches, syncStacks } from "./stacks";
 import { createStore } from "zustand/vanilla";
 import { skillSlotKeys } from "../../app/contracts";
@@ -44,13 +46,15 @@ import {
   addItem,
   equipItem,
   equipmentSlot,
+  equipmentSlots,
+  compatibleSlots,
   moveItem,
   removeItem,
-  type EquipOptions,
   type InventoryItem as StoredInventoryItem,
 } from "../systems/inventory";
 import {
   advanceWorldActors,
+  cellAt,
   createEntities,
   createTown,
   doorBlocked,
@@ -62,11 +66,13 @@ import {
   THRESHOLD_ROOM_COUNT,
   visibleCells,
   walkable,
+  type Door,
   type Landmark,
   type MapEnemy,
   type TownResident,
   type WorldMap,
 } from "../world/world";
+import { distance, fitsAt, inEnemyReach, pursuePlayer, moveThrough, pointToward, walkingRoute } from "../world/movement";
 import { legacyDoorBlocked } from "../world/legacy-threshold";
 import { residentRoamSeconds, roamTownResidents } from "../world/town-residents";
 import { roamTownWolves, spawnTownWolves, wolfRespawnMs, wolfRoamSeconds } from "../world/town-wolves";
@@ -94,11 +100,13 @@ import {
 } from "./profile";
 import {
   describeService,
+  equipOptionsFor,
+  shopInventoryItem,
   isOneHandedSword,
   isShieldItem,
   isSwordItem,
-  isTwoHandedWeapon,
   itemArmorClass,
+  itemWeaponDefinition,
   option,
   serviceOptions,
   serviceStory,
@@ -122,15 +130,6 @@ const defaultBindings = { ...bindings, log: "l" };
 const schoolTeachableSkills = ["windmill", "counterattack"] as const;
 type SchoolTeachableSkill = (typeof schoolTeachableSkills)[number];
 
-function equipOptionsFor(item: StoredInventoryItem, targetSlot?: "main_hand" | "off_hand"): EquipOptions {
-  return {
-    targetSlot,
-    canOffHand: isOneHandedSword(item),
-    twoHanded: isTwoHandedWeapon(item),
-    isOneHandedSword,
-    isTwoHanded: isTwoHandedWeapon,
-  };
-}
 const reservedKey = (key: string) => /^(?:[0-9]|f[1-4]|arrow(?:up|down|left|right)|escape|tab|enter| )$/.test(key);
 
 function restoreBindings(saved: Record<string, string> = {}) {
@@ -162,7 +161,7 @@ const emptyInventory: GameView["inventory"] = {
   tonics: 0,
   quickSlots: [],
 };
-const range = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
 function activeCooldowns(source: SkillCooldowns): SkillCooldowns {
   const result: SkillCooldowns = {};
   for (const [action, remaining] of Object.entries(source) as [CombatAction, number | undefined][]) {
@@ -174,7 +173,7 @@ function activeCooldowns(source: SkillCooldowns): SkillCooldowns {
 }
 const maxLife = (p: Profile) => maxHealth(p.form, p.level, p.skills, p.age);
 const healableLife = (p: Profile) => Math.max(0, maxLife(p) - (p.wounds ?? 0));
-const stepInterval = (p: Profile) => 0.1 / movementSpeed(p.form.race);
+const walkSpeed = (p: Profile) => 10 * movementSpeed(p.form.race);
 const link = (a: number, b: number) => [a, b].sort((x, y) => x - y).join(":");
 
 function roomEnemies(p: Profile, room = p.room) {
@@ -189,7 +188,7 @@ function encounterEnemies(p: Profile) {
 function rememberThresholdVisibility(p: Profile) {
   if (p.location !== "threshold" || !p.map) return;
   const id = mapKey(p);
-  p.explored[id] = [...new Set([...(p.explored[id] ?? []), ...visibleCells(p.map, p.position)])];
+  p.explored[id] = [...new Set([...(p.explored[id] ?? []), ...visibleCells(p.map, cellAt(p.position))])];
 }
 const itemName = (id: string) => id.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 const lootIcons: Partial<Record<string, string>> = {
@@ -210,6 +209,45 @@ function inventoryFrame({ id }: StoredInventoryItem) {
   return pouchKind(id);
 }
 
+function itemDetails(item: StoredInventoryItem) {
+  const sword = swords.find((entry) => entry.id === item.id);
+  const shop = shopItems.find((entry) => entry.id === item.id);
+  const weapon = itemWeaponDefinition(item);
+  const pouch = pouchKind(item.id);
+  const slot = equipmentSlot(item);
+  let description = sword?.description;
+  if (!description) {
+    if (pouch) description = "Loose gold fills this pouch before taking up bag space.";
+    else if (item.id.startsWith("stack-gold-")) description = "Currency accepted by dungeon merchants and banks.";
+    else if (item.id.startsWith("stack-cobweb-")) description = "A tangle of silk gathered from dungeon spiders.";
+    else if (item.id === "riveted_jack") description = "A light jacket reinforced with rivets.";
+    else if (weapon) description = `A ${weapon.hands === 2 ? "two" : "one"}-handed ${weapon.weapon_type ?? "weapon"}.`;
+    else if (item.slot === "accessory") description = "Fits either accessory slot.";
+    else if (slot) description = `Worn in the ${equipmentSlots[slot].toLowerCase()} slot.`;
+    else if (item.id === "altar_of_restoration") description = "A portable altar sold by the blacksmith.";
+    else description = shop ? "Ammunition stocked by the blacksmith." : "Carried in your satchel.";
+  }
+  const itemStats: string[] = [];
+  if (weapon?.damage_min !== undefined && weapon.damage_max !== undefined)
+    itemStats.push(`Damage ${weapon.damage_min}~${weapon.damage_max}`, `Hands ${weapon.hands}`);
+  if (shop?.armor_class) itemStats.push(`Armor class ${shop.armor_class}`);
+  for (const [label, value] of [
+    ["Defense", item.id === "riveted_jack" ? 2 : shop?.defense],
+    ["Protection", shop?.protection],
+    ["Magic defense", shop?.magic_defense],
+    ["Magic protection", shop?.magic_protection],
+    ["Bonus damage", shop?.bonus_damage],
+  ] as const) {
+    if (value) itemStats.push(`${label} +${value}`);
+  }
+  if (item.durability !== undefined)
+    itemStats.push(`Durability ${item.durability} / ${shop?.max_durability ?? maxDurability(item)}`);
+  if (pouch) itemStats.push(`Gold ${item.quantity - 1} / ${pouches[pouch].capacity}`);
+  else if (item.stackLimit > 1) itemStats.push(`Quantity ${item.quantity} / ${item.stackLimit}`);
+  itemStats.push(`Bag size ${item.width} × ${item.height}`);
+  return { description, itemStats };
+}
+
 function inventoryView(profile: Profile): GameView["inventory"] {
   const { width, height } = profile.inventory;
   const items: InventoryItem[] = [];
@@ -218,6 +256,8 @@ function inventoryView(profile: Profile): GameView["inventory"] {
     const slot = equipmentSlot(item);
     const projected = {
       ...item,
+      ...itemDetails(item),
+      compatibleSlots: compatibleSlots(item, isOneHandedSword(item)),
       amount: pouchKind(item.id) ? item.quantity - 1 : item.quantity,
       texture: inventoryFrame(item),
       equipmentSlot: slot,
@@ -240,6 +280,8 @@ const gateOptions = (p: Profile) =>
   p.gates.filter((town) => town !== p.location).map((town) => option(`travel:${town}`, `Travel to ${townNames[town]}`));
 
 export interface MapView {
+  /** Direction from the attacker to the target of the latest committed sword swing. */
+  swordSwing?: Point;
   map: WorldMap;
   position: Point;
   appearance: CharacterForm;
@@ -260,6 +302,7 @@ export class GameSession {
     townResidents: noTownResidents,
     view: {
       screen: "title",
+      windows: [],
       busy: true,
       error: "",
       characters: [],
@@ -280,26 +323,34 @@ export class GameSession {
   private profile?: SaveRecord<Profile>;
   private records: SaveRecord<Profile>[] = [];
   private screen: Screen = "title";
-  private panel?: Panel;
+  private panels: Panel[] = [];
+  private get panel() { return this.panels.at(-1); }
   private service?: Landmark;
   private serviceMode: "options" | "shop" | "study" = "options";
   private dialogueView?: DialogueView;
   private combat?: Combat;
   private loadedSkill: LoadableSkill | null = null;
+  private pendingSkillCancel?: { characterId: string; skill: LoadableSkill };
   private skillCooldowns: SkillCooldowns = {};
-  private pendingAttackEnemyId?: string;
+  private heldDirections = new Map<string, Point>();
+  private unsampledKeys = new Set<string>();
+  private tapDirection?: Point;
+  private walkingPosition?: Point;
+  private checkpointElapsed = 0;
   private route: Point[] = [];
   private routeTarget?: Landmark | MapEnemy;
-  private movementTime = 0;
-  private keyMovementTime = 0;
+
   private recoveryElapsed = 0;
   private recoveryCredit = { hp: 0, mp: 0, stamina: 0 };
+  private pursuitElapsed = 0;
   private wildlifeTime = 0;
   private wildlifeStep = 0;
   private residentTime = 0;
   private residentStep = 0;
   private townResidents = noTownResidents;
   private mapView?: MapView;
+  private readonly pendingSwordSwings = new WeakMap<Profile, Point>();
+  private swordSwing?: Point;
   private indexedMap?: WorldMap;
   private entities?: ReturnType<typeof createEntities>;
   private settings = structuredClone(defaultSettings);
@@ -310,6 +361,11 @@ export class GameSession {
     private readonly saves = new SaveService<Profile>(),
     private readonly now = Date.now,
   ) {}
+
+  private get currentProfile() {
+    const saved = this.profile?.snapshot;
+    return saved && this.walkingPosition ? { ...saved, position: this.walkingPosition } : saved;
+  }
 
   async initialize() {
     await this.perform(async () => {
@@ -338,13 +394,22 @@ export class GameSession {
       await operation();
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
-      this.route = [];
+      this.clearMovement();
+      this.walkingPosition = undefined;
+      this.mapView = undefined;
       this.combat = this.profile?.snapshot.battle ? restoreCombat(this.profile.snapshot.battle) : undefined;
       this.loadedSkill = this.combat?.loadedSkill ?? null;
       if (this.combat) this.skillCooldowns = activeCooldowns(this.combat.cooldowns);
     } finally {
       this.busy = false;
-      this.publish();
+      const cancel = this.pendingSkillCancel;
+      this.pendingSkillCancel = undefined;
+      if (
+        cancel && this.screen === "world" &&
+        cancel.characterId === this.profile?.id && cancel.skill === this.loadedSkill
+      ) {
+        this.actions.cancelLoadedSkill();
+      } else this.publish();
     }
   }
 
@@ -356,20 +421,23 @@ export class GameSession {
     const map = record.snapshot.map;
     const previousMap = this.profile?.snapshot.map;
     if (reopen || map?.id !== previousMap?.id || map?.generator !== previousMap?.generator) {
+      this.clearMovement();
+      this.swordSwing = undefined;
       this.townResidents = map?.residentSpawns ?? noTownResidents;
       this.residentTime = 0;
       this.residentStep = 0;
     }
     this.profile = record;
+    this.walkingPosition = undefined;
+    this.checkpointElapsed = 0;
     if (reopen) {
       this.screen = record.snapshot.location === "arrival" ? "arrival" : "world";
+      this.pursuitElapsed = 0;
       this.wildlifeTime = 0;
       this.wildlifeStep = 0;
       this.recoveryElapsed = 0;
       this.recoveryCredit = { hp: 0, mp: 0, stamina: 0 };
-      this.pendingAttackEnemyId = undefined;
-      this.route = [];
-      this.routeTarget = undefined;
+      this.clearMovement();
     }
     this.combat = record.snapshot.battle ? restoreCombat(record.snapshot.battle) : undefined;
     if (this.combat) {
@@ -438,8 +506,9 @@ export class GameSession {
         updated.map = map = authoredMap;
         updated.layouts[location] = structuredClone(authoredMap);
         if (
-          occupied(map, updated.position) ||
-          (range(map.entry, updated.position) !== 0 && !findPath(map, map.entry, updated.position).length)
+          !fitsAt(map, updated.position) ||
+          (distance(map.entry, cellAt(updated.position)) !== 0 &&
+            !findPath(map, map.entry, cellAt(updated.position)).length)
         )
           updated.position = map.entry;
       }
@@ -471,18 +540,39 @@ export class GameSession {
       this.profile.revision,
     );
     this.adopt(record);
+    const swing = this.pendingSwordSwings.get(profile);
+    if (swing) this.swordSwing = swing;
   }
 
-  private update(update: Update, onSaved?: () => void) {
+  private update(update?: Update, onSaved?: () => void) {
     if (!this.profile) return;
     void this.perform(async () => {
-      const candidate = structuredClone(this.profile!.snapshot);
+      const candidate = structuredClone(this.currentProfile!);
       if (this.combat) candidate.battle = this.combat.snapshot();
-      update(candidate);
+      update?.(candidate);
       await this.commit(candidate);
       onSaved?.();
     });
   }
+
+  readonly runDebugCommand = import.meta.env.DEV
+    ? async (command: DebugCommand) => {
+        if (this.busy) throw new Error("Wait for the current save to finish.");
+        if (this.screen !== "world" || !this.profile) throw new Error("Enter the world with a character first.");
+        let message = "";
+        await this.perform(async () => {
+          const { applyDebugCommand } = await import("../../dev/commands");
+          const candidate = structuredClone(this.currentProfile!);
+          if (this.combat) candidate.battle = this.combat.snapshot();
+          message = applyDebugCommand(candidate, command);
+          if (command.type === "equip") this.unlockEquipmentMasteries(candidate);
+          this.appendLog(candidate, command.type === "equip" || command.type === "supplies" ? "general" : "character", message);
+          await this.commit(candidate);
+        });
+        if (this.error) throw new Error(this.error);
+        return message;
+      }
+    : undefined;
 
   private nearby(p: Profile, radius = 1) {
     if (!p.map || this.combat?.active) return undefined;
@@ -492,13 +582,15 @@ export class GameSession {
     }
     return this.entities?.entities
       .flatMap((entity) => (entity.landmark ? [entity.landmark] : []))
-      .filter((place) => range(place, p.position) <= radius)
-      .sort((a, b) => range(a, p.position) - range(b, p.position))[0];
+      .filter((place) => distance(place, p.position) <= radius)
+      .sort((a, b) => distance(a, p.position) - distance(b, p.position))[0];
   }
 
-  private details(p?: Profile): GameView["details"] {
-    if (!p || !this.panel) return emptyDetails;
-    switch (this.panel) {
+  private details(p?: Profile, panel = this.panel): GameView["details"] {
+    if (!p || !panel) return emptyDetails;
+    switch (panel) {
+      case "debug":
+        return import.meta.env.DEV ? { ...emptyDetails, title: "Debug menu" } : emptyDetails;
       case "character":
         return { ...emptyDetails, title: "Character" };
       case "inventory":
@@ -625,23 +717,25 @@ export class GameSession {
   }
 
   private publish() {
-    const p = this.profile?.snapshot;
+    const p = this.currentProfile;
     const subtitle = p?.map?.subtitle ? ` · ${p.map.subtitle}` : "";
     const battle = this.combat;
     const participants = p && battle?.active ? encounterEnemies(p) : [];
     const nearby = p ? this.nearby(p) : undefined;
     const stats = p ? this.battleStats(p) : undefined;
     if (!this.mapView && p?.map && this.screen === "world") {
-      const visible = p.location === "threshold" ? visibleCells(p.map, p.position) : undefined;
+      const visible = p.location === "threshold" ? visibleCells(p.map, cellAt(p.position)) : undefined;
       this.mapView = {
         map: p.map,
         position: p.position,
+        swordSwing: this.swordSwing,
         appearance: p.form,
         visible,
         explored: visible ? (p.explored[mapKey(p)] ?? []) : undefined,
-        lighting: visible ? lightCells(p.map, p.position) : undefined,
+        lighting: visible ? lightCells(p.map, cellAt(p.position)) : undefined,
       };
     }
+    const windows = this.panels.map((id) => ({ id, details: this.details(p, id) }));
     this.store.setState({
       mapView: this.screen === "world" ? this.mapView : undefined,
       townResidents: this.screen === "world" ? this.townResidents : noTownResidents,
@@ -650,6 +744,7 @@ export class GameSession {
         busy: this.busy,
         error: this.error,
         panel: this.panel,
+        windows,
         nearby: nearby?.name,
         characters: [...this.records]
           .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -712,9 +807,6 @@ export class GameSession {
                     id: String(index),
                     mapEnemyId: position.id,
                     name: enemy.stats.name,
-                    hp: enemy.health,
-                    maxHp: enemy.stats.health,
-                    intent: itemName(enemy.intent),
                     position: { x: position.x, y: position.y },
                   },
                 ];
@@ -724,12 +816,12 @@ export class GameSession {
         loadedSkill: (battle?.active ? battle.loadedSkill : this.loadedSkill) ?? undefined,
         skillCooldowns: { ...(battle?.active ? battle.cooldowns : this.skillCooldowns) },
         availableSkills: (["attack", "defend", "smash", "counterattack", "windmill"] as const).filter((command) =>
-          battle?.active ? battle.canQueue(command) : p ? this.canActivateOutOfCombat(p, command, stats) : false,
+          p ? this.canUseSkill(p, command, stats) : false,
         ),
-        details: this.details(p),
-        characterSheet: p && stats && this.panel === "character" ? this.characterSheet(p, stats) : undefined,
+        details: windows.at(-1)?.details ?? emptyDetails,
+        characterSheet: p && stats && this.panels.includes("character") ? this.characterSheet(p, stats) : undefined,
         loot:
-          p && this.panel === "loot"
+          p && this.panels.includes("loot")
             ? Object.entries(p.pending).map(([id, count]) => ({
                 id,
                 count,
@@ -776,14 +868,19 @@ export class GameSession {
     });
   }
 
-  private openPanel(panel?: Panel) {
-    this.route = [];
-    this.routeTarget = undefined;
-    this.panel = panel;
-    if (panel !== "service") {
+  private closePanel(panel = this.panel) {
+    this.panels = this.panels.filter((id) => id !== panel);
+    if (panel === "service") {
       this.service = undefined;
       this.dialogueView = undefined;
     }
+    this.publish();
+  }
+
+  private openPanel(panel: Panel) {
+    if (this.panel === panel) return;
+    if (!this.panels.includes(panel)) this.clearMovement();
+    this.panels = [...this.panels.filter((id) => id !== panel), panel];
     this.publish();
   }
 
@@ -791,9 +888,13 @@ export class GameSession {
     this.service = place;
     this.serviceMode = "options";
     this.dialogueView = undefined;
-    this.openPanel("service");
+    if (this.panel === "service") this.publish();
+    else this.openPanel("service");
     const story = serviceStory[place.id as ServiceId];
-    if (!story) return;
+    if (!story) {
+      this.saveWalkingPosition();
+      return;
+    }
     void this.perform(async () => {
       const previous = this.profile?.snapshot.dialogue;
       const session = previous?.id === story ? await restoreDialogue(previous) : await createDialogue(story);
@@ -801,7 +902,7 @@ export class GameSession {
       if (this.service !== place) return;
       this.dialogueView = dialogue;
       if (this.profile) {
-        const candidate = structuredClone(this.profile.snapshot);
+        const candidate = structuredClone(this.currentProfile!);
         candidate.dialogue = saveDialogue(session);
         await this.commit(candidate);
       }
@@ -833,55 +934,28 @@ export class GameSession {
     const approaches = id === "dungeon" ? [west, north] : [north, west];
     approaches.push({ x: x + 1, y }, { x, y: y + 1 });
     const approach = approaches.find(
-      (point) => !occupied(map, point) && (range(map.entry, point) === 0 || findPath(map, map.entry, point).length > 0),
+      (point) =>
+        !occupied(map, point) && (distance(map.entry, point) === 0 || findPath(map, map.entry, point).length > 0),
     );
     if (approach) p.position = approach;
   }
 
-  private moveCandidate(p: Profile, destination: Point) {
-    const map = p.map;
-    if (!map || range(destination, p.position) !== 1 || !walkable(map, destination.x, destination.y)) return;
-    const door = map.doors?.find((value) => range(value, destination) === 0);
-    if (door) {
-      if (this.passageBlocked(p, door.target)) {
-        this.appendLog(p, "general", "The passage remains sealed. Finish the chamber encounters.");
-        this.route = [];
-        return;
-      }
-      const current = p.room;
-      p.links = [...new Set([...p.links, link(current, door.target)])];
-      arrive(p, "threshold", door.target, door.arrival);
-      this.route = [];
-      this.appendLog(
-        p,
-        "general",
-        door.target === (p.thresholdVersion === 2 ? THRESHOLD_ROOM_COUNT : 9)
-          ? "You enter the signal vault."
-          : `You enter chamber ${door.target}.`,
-      );
-    } else if (occupied(map, destination)) {
-      if (!this.combat?.active) {
-        const enemy = map.enemies.find((item) => range(item, destination) === 0);
-        if (p.location === "threshold" && enemy) this.beginCombat(p, enemy.room);
-        else if (enemy && isWolfKind(enemy.sprite)) {
-          p.wolfOpponent = enemy.id;
-          this.startBattle(p, [enemy]);
-        }
-      }
-      this.route = [];
-    } else {
-      p.position = destination;
-      const continuous = p.location === "threshold" && p.thresholdVersion === 3;
-      const room = continuous ? roomAt(map, destination) : undefined;
-      if (room !== undefined) p.room = room;
-      if (p.location === "threshold" && map.enemies.length && (!continuous || room !== undefined)) {
-        map.enemies = advanceWorldActors(map, destination, room);
-        if (!this.combat?.active && roomEnemies(p).some((enemy) => range(destination, enemy) <= 1)) {
-          this.beginCombat(p);
-        }
-      }
+  private crossDoor(p: Profile, door: Door) {
+    this.clearMovement();
+    if (this.passageBlocked(p, door.target)) {
+      this.appendLog(p, "general", "The passage remains sealed. Finish the chamber encounters.");
+      return;
     }
+    p.links = [...new Set([...p.links, link(p.room, door.target)])];
+    arrive(p, "threshold", door.target, door.arrival);
     rememberThresholdVisibility(p);
+    this.appendLog(
+      p,
+      "general",
+      door.target === (p.thresholdVersion === 2 ? THRESHOLD_ROOM_COUNT : 9)
+        ? "You enter the signal vault."
+        : `You enter chamber ${door.target}.`,
+    );
   }
 
   private beginCombat(p: Profile, room = p.room) {
@@ -911,9 +985,9 @@ export class GameSession {
       }
     }
     p.battle = encounter.snapshot();
+    this.pursuitElapsed = 0;
     this.combat = encounter;
-    this.route = [];
-    this.routeTarget = undefined;
+    this.clearMovement();
     this.appendLog(
       p,
       "combat",
@@ -1018,7 +1092,7 @@ export class GameSession {
           ["Base alchemic damage", s.alchemic_damage],
         ]),
         gathering: group("Travel and Gathering", [
-          ["Movement speed", percent(s.movement_speed * 100)],
+          ["Movement speed", percent(s.movement_speed * this.movementFactor * 100)],
           ["Life skill success bonus", percent(s.life_skill_success_bonus)],
           ["Lucky gather", percent(s.lucky_gather * 100, 3)],
           ["Huge lucky gather", percent(s.huge_lucky_gather * 100, 3)],
@@ -1049,6 +1123,11 @@ export class GameSession {
     p.level = level;
     this.restoreVitals(p);
     this.appendLog(p, "character", `You reached level ${level}. +${gained} AP.`);
+  }
+
+  private canUseSkill(p: Profile, command: CombatAction, stats?: ReturnType<typeof deriveStats>) {
+    if (this.loadedSkill) return false;
+    return this.combat?.active ? this.combat.canQueue(command) : this.canActivateOutOfCombat(p, command, stats);
   }
 
   private canActivateOutOfCombat(
@@ -1086,29 +1165,35 @@ export class GameSession {
     return undefined;
   }
 
-  private navigateToEnemy(p: Profile, target: MapEnemy) {
-    const map = p.map;
-    if (!map) return false;
-    const choices = [
-      { x: target.x + 1, y: target.y },
-      { x: target.x - 1, y: target.y },
-      { x: target.x, y: target.y + 1 },
-      { x: target.x, y: target.y - 1 },
-    ];
+  private get movementFactor() {
+    if (this.loadedSkill === "counterattack") return 0;
+    return this.loadedSkill === "defend" ? 0.5 : 1;
+  }
+
+  private approach(p: Profile, target: Landmark | MapEnemy) {
+    if (!this.movementFactor) return;
+    const map = p.map!;
+    const { x, y } = target;
     let shortest: Point[] | undefined;
-    for (const point of choices) {
-      if (!walkable(map, point.x, point.y)) continue;
-      if (range(p.position, point) === 0) {
-        shortest = [];
-        break;
+    let bestLength = Infinity;
+    if (distance(p.position, target) <= 1) shortest = [];
+    else
+      for (const goal of [
+        { x: x + 1, y },
+        { x: x - 1, y },
+        { x, y: y + 1 },
+        { x, y: y - 1 },
+      ]) {
+        const path = walkingRoute(map, p.position, goal);
+        if (!path) continue;
+        const length = path.reduce((total, point, i) => total + distance(path[i - 1] ?? p.position, point), 0);
+        if (length < bestLength) {
+          bestLength = length;
+          shortest = path;
+        }
       }
-      if (occupied(map, point)) continue;
-      const path = findPath(map, p.position, point);
-      if (path.length && (!shortest || path.length < shortest.length)) shortest = path;
-    }
     this.route = shortest ?? [];
     this.routeTarget = shortest ? target : undefined;
-    return shortest !== undefined;
   }
 
   private unlockSkill(p: Profile, id: string, rank?: string, message?: string) {
@@ -1142,6 +1227,11 @@ export class GameSession {
     events: CombatEvent[],
     recovered?: Partial<Pick<Profile, "hp" | "mp" | "stamina">>,
   ) {
+    const targetIndex = events.find((event) => event.swordSwingTarget !== undefined)?.swordSwingTarget;
+    if (targetIndex !== undefined) {
+      const target = encounterEnemies(p)[targetIndex];
+      if (target) this.pendingSwordSwings.set(p, { x: target.x - p.position.x, y: target.y - p.position.y });
+    }
     if (recovered?.mp !== undefined) p.mp = recovered.mp;
     this.appendLog(p, "combat", ...events.map((event) => event.message));
     const training = events.flatMap((event) => event.training);
@@ -1202,7 +1292,7 @@ export class GameSession {
       p.battle = battle.snapshot();
       return;
     }
-    this.pendingAttackEnemyId = undefined;
+    this.clearMovement();
     delete p.battle;
     if (p.wolfOpponent) {
       this.finishWolfBattle(p, battle);
@@ -1237,6 +1327,7 @@ export class GameSession {
     }
     this.appendLog(p, "combat", `Chamber ${p.room} cleared.`);
     this.gainXp(p, xp);
+    if (p.map && p.thresholdVersion === 3) p.room = roomAt(p.map, cellAt(p.position)) ?? p.room;
   }
 
   private finishWolfBattle(p: Profile, battle: Combat) {
@@ -1277,54 +1368,213 @@ export class GameSession {
   }
 
   travelTo = (target: Point) => {
-    const p = this.profile?.snapshot;
-    if (!p?.map || this.panel || this.combat || this.busy || !walkable(p.map, target.x, target.y)) return;
-    this.pendingAttackEnemyId = undefined;
-    const map = p.map;
-    const landmark = map.landmarks.find((place) => range(place, target) === 0);
-    const enemy = map.enemies.find((actor) => range(actor, target) === 0);
+    const p = this.currentProfile;
+    if (
+      !p?.map ||
+      this.screen !== "world" ||
+      !Number.isFinite(target.x) ||
+      !Number.isFinite(target.y)
+    )
+      return;
+    const cell = cellAt(target);
+    const enemy = p.map.enemies.find((actor) => distance(actor, cell) === 0);
     if (enemy) {
-      this.actions.attackEnemy(enemy.id);
+      this.actions.clickAttack(enemy.id);
       return;
     }
-    const choices = landmark
-      ? [
-          { x: target.x + 1, y: target.y },
-          { x: target.x - 1, y: target.y },
-          { x: target.x, y: target.y + 1 },
-          { x: target.x, y: target.y - 1 },
-        ]
-      : [target];
-    let shortest: Point[] | undefined;
-    for (const point of choices) {
-      if (range(p.position, point) === 0) {
-        shortest = [];
-        break;
-      }
-      if (occupied(map, point) && range(point, target) !== 0) continue;
-      const path = findPath(map, p.position, point);
-      if (path.length && (!shortest || path.length < shortest.length)) shortest = path;
-    }
-    this.route = shortest ?? [];
-    this.routeTarget = shortest ? landmark : undefined;
-    if (shortest?.length === 0 && landmark) this.interact();
+    if (!this.movementFactor) return;
+    this.clearMovement();
+    if (!walkable(p.map, cell.x, cell.y)) return;
+    const landmark = p.map.landmarks.find((place) => distance(place, cell) === 0);
+    if (landmark && !this.combat) this.approach(p, landmark);
+    else this.route = walkingRoute(p.map, p.position, target) ?? [];
   };
 
-  step = (dx: number, dy: number, repeat = false) => {
-    const p = this.profile?.snapshot;
+  holdDirection = (key: string, dx: number, dy: number) => {
+    if (this.screen !== "world" || !this.movementFactor || this.heldDirections.has(key)) return;
     this.route = [];
     this.routeTarget = undefined;
-    this.pendingAttackEnemyId = undefined;
-    if (!p || this.screen !== "world" || this.panel || this.combat || this.busy) return;
-    if (repeat && this.keyMovementTime < stepInterval(p)) return;
-    this.keyMovementTime = 0;
-    this.update((candidate) =>
-      this.moveCandidate(candidate, {
-        x: candidate.position.x + dx,
-        y: candidate.position.y + dy,
-      }),
-    );
+    this.tapDirection = undefined;
+    this.heldDirections.set(key, { x: dx, y: dy });
+    this.unsampledKeys.add(key);
   };
+
+  releaseDirection = (key: string) => {
+    if (!this.heldDirections.has(key)) return;
+    if (this.unsampledKeys.delete(key)) this.tapDirection = this.heldDirections.get(key);
+    this.heldDirections.delete(key);
+    if (!this.heldDirections.size && !this.tapDirection && !this.route.length) this.saveWalkingPosition();
+  };
+
+  private clearMovement() {
+    this.route = [];
+    this.routeTarget = undefined;
+    this.heldDirections.clear();
+    this.unsampledKeys.clear();
+    this.tapDirection = undefined;
+  }
+
+  private saveWalkingPosition() {
+    if (this.walkingPosition && !this.busy) {
+      this.update();
+    }
+  }
+
+  private movementDirection() {
+    let x = 0,
+      y = 0;
+    for (const direction of this.heldDirections.values()) {
+      x += direction.x;
+      y += direction.y;
+    }
+    const input = this.heldDirections.size ? { x: Math.sign(x), y: Math.sign(y) } : this.tapDirection;
+    this.unsampledKeys.clear();
+    this.tapDirection = undefined;
+    if (!input) return;
+    const magnitude = Math.hypot(input.x, input.y);
+    if (magnitude) return { x: input.x / magnitude, y: input.y / magnitude };
+  }
+
+  private enterThresholdCell(p: Profile, position: Point) {
+    const map = p.map!;
+    const cell = cellAt(position);
+    const room = roomAt(map, cell);
+    p.position = position;
+    // The active encounter uses its starting room for targeting, saves and rewards.
+    if (!this.combat && room !== undefined) p.room = room;
+    if (!this.combat && map.enemies.length && (p.thresholdVersion !== 3 || room !== undefined))
+      map.enemies = advanceWorldActors(map, cell, room, position);
+    rememberThresholdVisibility(p);
+  }
+
+  private tickMovement(profile: Profile, dt: number, draft?: Profile) {
+    const p = draft ?? profile;
+    if (draft && this.combat) draft.battle = this.combat.snapshot();
+    if (!p.map || (!draft && !this.heldDirections.size && !this.tapDirection && !this.route.length && !this.routeTarget)) {
+      this.saveWalkingPosition();
+      return this.busy;
+    }
+    let target = this.routeTarget;
+    if (target && "speed" in target) {
+      const live = p.map.enemies.find((enemy) => enemy.id === target!.id);
+      if (!live) this.clearMovement();
+      else if (distance(live, target)) this.approach(p, live);
+      target = this.routeTarget;
+    }
+    if (target && !("speed" in target) && !this.route.length) {
+      this.routeTarget = undefined;
+      if (distance(p.position, target) <= 1) this.interact(target);
+      return true;
+    }
+    const tap = this.tapDirection && !this.heldDirections.size;
+    const direction = this.movementDirection();
+    if (tap) dt = Math.min(dt, 1 / 60);
+    let position = p.position;
+    const edit = () => {
+      if (!draft) {
+        draft = structuredClone(p);
+        if (this.combat) draft.battle = this.combat.snapshot();
+      }
+      return draft;
+    };
+    let budget = Math.min(dt, 0.25) * walkSpeed(p) * this.movementFactor;
+    while (budget > 1e-8) {
+      const waypoint = this.route[0];
+      if (!waypoint && !direction && !target) break;
+      // Bound each segment so doors, room changes and live enemies are resolved in travel order.
+      const stride = Math.min(budget, 0.25);
+      const aim = waypoint
+        ? pointToward(position, waypoint, stride)
+        : {
+            x: position.x + stride * (direction?.x ?? 0),
+            y: position.y + stride * (direction?.y ?? 0),
+          };
+      const map = draft?.map ?? p.map;
+      const previous = position;
+      const motion = moveThrough(map, previous, aim);
+      position = motion.position;
+      budget -= waypoint ? Math.min(stride, distance(previous, waypoint)) : stride;
+      if (waypoint && distance(position, waypoint) < 1e-8) {
+        position = waypoint;
+        this.route.shift();
+      }
+      const cell = cellAt(position);
+      const crossed = distance(cell, cellAt(previous)) !== 0;
+      const door = map.doors?.find(
+        (door) => (crossed && !distance(cell, door)) || (motion.blockedBy && !distance(motion.blockedBy, door)),
+      );
+      if (door && !this.combat) {
+        const candidate = edit();
+        candidate.position = previous;
+        this.crossDoor(candidate, door);
+        position = candidate.position;
+        break;
+      }
+      if (crossed && p.location === "threshold") this.enterThresholdCell(edit(), position);
+      const enemies = (draft?.map ?? map).enemies;
+      const pursued = target && "speed" in target && enemies.find((enemy) => enemy.id === target!.id);
+      if (pursued && distance(position, pursued) <= 1) {
+        const candidate = edit();
+        candidate.position = position;
+        this.clearMovement();
+        this.engageAndAttack(candidate, pursued);
+        position = candidate.position;
+        break;
+      }
+      if (!this.combat) {
+        const contact = enemies.find(
+          (enemy) =>
+            (motion.blockedBy && !distance(enemy, motion.blockedBy)) ||
+            (motion.slideBlockedBy && !distance(enemy, motion.slideBlockedBy)) ||
+            (p.location === "threshold" && distance(position, enemy) <= 1),
+        );
+        if (contact) {
+          const candidate = edit();
+          candidate.position = position;
+          if (isWolfKind(contact.sprite)) {
+            candidate.wolfOpponent = contact.id;
+            this.startBattle(candidate, [contact]);
+          } else this.beginCombat(candidate, contact.room);
+          break;
+        }
+      }
+      if (waypoint && motion.blockedBy) {
+        if (pursued) this.approach({ ...(draft ?? p), position }, pursued);
+        else this.clearMovement();
+        break;
+      }
+      if (!distance(previous, position) || (!direction && !this.route.length)) break;
+    }
+    if (draft) {
+      const candidate = draft;
+      candidate.position = position;
+      const won = this.combat?.won;
+      void this.perform(async () => {
+        await this.commit(candidate);
+        if (won && Object.keys(candidate.pending).length) this.openPanel("loot");
+      });
+      return true;
+    }
+    if (distance(p.position, position)) {
+      this.walkingPosition = position;
+      this.checkpointElapsed += dt;
+      if (this.mapView) {
+        this.mapView = { ...this.mapView, position };
+        const view = this.store.getState().view;
+        const nearby = this.nearby({ ...p, position })?.name;
+        this.store.setState(
+          nearby === view.nearby ? { mapView: this.mapView } : { mapView: this.mapView, view: { ...view, nearby } },
+        );
+      }
+    }
+    if (
+      !distance(p.position, position) ||
+      (!this.route.length && !this.heldDirections.size) ||
+      this.checkpointElapsed >= 1
+    )
+      this.saveWalkingPosition();
+    return this.busy;
+  }
 
   private tickWildlife(p: Profile, dt: number) {
     const map = p.map;
@@ -1394,11 +1644,23 @@ export class GameSession {
     return secondChanged;
   }
 
+  private advancePursuit(p: Profile, battle: Combat, dt: number) {
+    const stepSeconds = 0.25;
+    this.pursuitElapsed += dt;
+    if (!p.map || this.pursuitElapsed < stepSeconds) return;
+    this.pursuitElapsed %= stepSeconds;
+    const living = encounterEnemies(p).filter((_, index) => battle.enemies[index]?.health > 0);
+    const enemies = pursuePlayer(p.map, living, p.position);
+    if (enemies === p.map.enemies) return;
+    const candidate = structuredClone(p);
+    candidate.map!.enemies = enemies;
+    return candidate;
+  }
+
   tick = (dt: number) => {
     if (!this.profile || this.busy || this.screen !== "world" || !Number.isFinite(dt) || dt <= 0) return;
-    const p = this.profile.snapshot;
-    if (!this.combat && !this.panel) this.tickTownResidents(p, dt);
-    this.keyMovementTime += dt;
+    const p = this.currentProfile!;
+    if (!this.combat) this.tickTownResidents(p, dt);
     const recovered = this.regenerate(p, dt);
     const battle = this.combat;
     if (battle) {
@@ -1410,7 +1672,12 @@ export class GameSession {
       const prevSecs = Object.fromEntries(
         Object.entries(battle.cooldowns).map(([k, v]) => [k, v ? Math.ceil(v) : 0]),
       );
-      const events = battle.advance(dt);
+      const pursuit = this.advancePursuit(p, battle, dt);
+      const world = pursuit ?? p;
+      const reachable = encounterEnemies(world).map(
+        (enemy) => !!world.map && inEnemyReach(world.map, enemy, world.position),
+      );
+      const events = battle.advance(dt, (index) => reachable[index] ?? false);
       const secondChanged = (Object.keys({ ...prevSecs, ...battle.cooldowns }) as CombatAction[]).some((k) => {
         const prev = prevSecs[k] ?? 0;
         const curr = battle.cooldowns[k] ? Math.ceil(battle.cooldowns[k]!) : 0;
@@ -1419,172 +1686,45 @@ export class GameSession {
       this.skillCooldowns = { ...battle.cooldowns };
       this.loadedSkill = battle.loadedSkill;
 
-      let steppedToTarget = false;
-      let nextStep: Point | undefined;
-      if (!this.panel && this.pendingAttackEnemyId) {
-        const target = this.findEnemyInMap(p, this.pendingAttackEnemyId);
-        if (!target) {
-          this.pendingAttackEnemyId = undefined;
-          this.route = [];
-          this.routeTarget = undefined;
-        } else if (range(p.position, target) <= 1) {
-          this.pendingAttackEnemyId = undefined;
-          this.route = [];
-          this.routeTarget = undefined;
-          steppedToTarget = true;
-        } else {
-          this.movementTime += dt;
-          if (this.movementTime >= stepInterval(p)) {
-            this.movementTime = 0;
-            const next = this.route[0];
-            if (!next || (p.map && occupied(p.map, next))) this.navigateToEnemy(p, target);
-            nextStep = this.route.shift();
-          }
-        }
-      }
-
-      if (events.length || !battle.active || recovered || nextStep || steppedToTarget) {
+      if (events.length || !battle.active || recovered) {
         this.update(
           (candidate) => {
-            if (nextStep) this.moveCandidate(candidate, nextStep);
-            if (events.length || !battle.active || recovered) {
-              this.applyBattleEvents(candidate, battle, events, recovered);
-            } else if (nextStep && battle.active) {
-              candidate.battle = battle.snapshot();
-            }
-            if (this.pendingAttackEnemyId && battle.active) {
-              const target = this.findEnemyInMap(candidate, this.pendingAttackEnemyId);
-              if (target && range(candidate.position, target) <= 1) {
-                this.pendingAttackEnemyId = undefined;
-                this.route = [];
-                this.routeTarget = undefined;
-                const participants = encounterEnemies(candidate);
-                const idx = participants.findIndex((entry) => entry.id === target.id);
-                const strikeEvents = battle.executeAttack(idx >= 0 ? idx : battle.target);
-                this.applyBattleEvents(candidate, battle, strikeEvents);
-              }
-            } else if (steppedToTarget && battle.active) {
-              const strikeEvents = battle.executeAttack(battle.target);
-              this.applyBattleEvents(candidate, battle, strikeEvents);
-            }
+            if (pursuit) candidate.map = pursuit.map;
+            this.applyBattleEvents(candidate, battle, events, recovered);
           },
           () => {
             if (battle.won && Object.keys(this.profile?.snapshot.pending ?? {}).length) this.openPanel("loot");
           },
         );
-      } else if (secondChanged) {
-        this.publish();
-      }
+      } else if (this.tickMovement(p, dt, pursuit)) {
+        return;
+      } else if (secondChanged) this.publish();
       return;
     }
-
     const cooldownChanged = this.tickCooldowns(dt);
-    let dispatchedUpdate = false;
-    if (recovered) {
-      dispatchedUpdate = true;
-      this.update((candidate) => Object.assign(candidate, recovered));
-    } else if (!this.panel) {
-      if (this.tickWildlife(this.profile.snapshot, dt)) {
-        dispatchedUpdate = true;
-      } else if (this.route.length || this.routeTarget) {
-        this.movementTime += dt;
-        if (this.movementTime >= stepInterval(p)) {
-          this.movementTime = 0;
-          const target = this.routeTarget;
-          let abortRoute = false;
-          if (target && "speed" in target) {
-            const map = this.profile.snapshot.map;
-            const current = map?.enemies.find((enemy) => enemy.id === target.id);
-            if (!map || !current) {
-              this.route = [];
-              this.routeTarget = undefined;
-              this.pendingAttackEnemyId = undefined;
-              abortRoute = true;
-            } else {
-              const next = this.route[0];
-              if (range(current, target) !== 0 || (next && range(next, current) !== 0 && occupied(map, next)))
-                this.navigateToEnemy(this.profile.snapshot, current);
-            }
-          }
-          if (!abortRoute) {
-            const next = this.route.shift();
-            if (next) {
-              const targetId = this.pendingAttackEnemyId;
-              dispatchedUpdate = true;
-              this.update(
-                (candidate) => {
-                  this.moveCandidate(candidate, next);
-                  if (targetId) {
-                    const targetEnemy = this.findEnemyInMap(candidate, targetId);
-                    if (targetEnemy && range(candidate.position, targetEnemy) <= 1) {
-                      this.pendingAttackEnemyId = undefined;
-                      this.route = [];
-                      this.routeTarget = undefined;
-                      this.engageAndAttack(candidate, targetEnemy);
-                    }
-                  }
-                },
-                () => {
-                  if (this.combat?.won && Object.keys(this.profile?.snapshot.pending ?? {}).length)
-                    this.openPanel("loot");
-                },
-              );
-            } else {
-              this.routeTarget = undefined;
-              if (this.pendingAttackEnemyId) {
-                const targetId = this.pendingAttackEnemyId;
-                const targetEnemy = this.findEnemyInMap(p, targetId);
-                this.pendingAttackEnemyId = undefined;
-                if (targetEnemy && range(p.position, targetEnemy) <= 1) {
-                  dispatchedUpdate = true;
-                  this.update(
-                    (candidate) => this.engageAndAttack(candidate, targetEnemy),
-                    () => {
-                      if (this.combat?.won && Object.keys(this.profile?.snapshot.pending ?? {}).length)
-                        this.openPanel("loot");
-                    },
-                  );
-                }
-              } else if (target && !("speed" in target) && range(target, this.profile.snapshot.position) <= 1) {
-                dispatchedUpdate = true;
-                this.interact();
-              }
-            }
-          }
-        }
-      }
-    }
-    if (cooldownChanged && !dispatchedUpdate) {
-      this.publish();
-    }
+    if (recovered) this.update((candidate) => Object.assign(candidate, recovered));
+    else if ((!this.panel && this.tickWildlife(p, dt)) || this.tickMovement(p, dt)) return;
+    else if (cooldownChanged) this.publish();
   };
 
-  private interact = () => {
-    const p = this.profile?.snapshot;
+  private interact = (target?: Landmark) => {
+    const p = this.currentProfile;
     if (!p || !p.map || this.busy) return;
     if (this.combat?.active) {
-      if (!this.panel) this.actions.attackEnemy(String(this.combat.target));
+      this.actions.attackEnemy(String(this.combat.target));
       return;
     }
     if (Object.keys(p.pending).length) {
       this.openPanel("loot");
+      this.saveWalkingPosition();
       return;
     }
-    const place = this.nearby(p);
-    const door = p.map.doors?.find((entry) => range(entry, p.position) <= 1);
+    const place = target ?? this.nearby(p);
+    const door = p.map.doors?.find((entry) => distance(entry, p.position) <= 1);
     if (place?.id === "return" && p.room === 1) {
       this.openService(place);
     } else if (door && (!place || ["return", "exit"].includes(place.id))) {
-      this.update((candidate) => {
-        if (range(door, candidate.position) === 0) {
-          if (this.passageBlocked(candidate, door.target)) {
-            this.appendLog(candidate, "general", "The passage is still sealed.");
-          } else {
-            candidate.links = [...new Set([...candidate.links, link(candidate.room, door.target)])];
-            arrive(candidate, "threshold", door.target, door.arrival);
-          }
-        } else this.moveCandidate(candidate, door);
-      });
+      this.update((candidate) => this.crossDoor(candidate, door));
     } else if (place) this.openService(place);
   };
 
@@ -1610,18 +1750,14 @@ export class GameSession {
       this.useTonic();
       return;
     }
-    const p = this.profile?.snapshot;
-    if (!p || this.busy) return;
+    const p = this.currentProfile;
+    if (!p || this.busy || this.loadedSkill) return;
     const battle = this.combat;
     if (!battle?.active) {
-      if (!this.canActivateOutOfCombat(p, command)) throw new Error("This action is unavailable.");
-      if (command === "attack") {
-        this.loadedSkill = null;
-        this.publish();
-        return;
-      }
+      if (!this.canUseSkill(p, command)) throw new Error("This action is unavailable.");
+      if (command === "attack") return;
       if (command === "windmill") {
-        const adjacent = p.map?.enemies.find((enemy) => range(p.position, enemy) <= 1);
+        const adjacent = p.map?.enemies.find((enemy) => distance(p.position, enemy) <= 1);
         if (adjacent) {
           this.update(
             (candidate) => this.engageAndAttack(candidate, adjacent, "windmill"),
@@ -1632,23 +1768,16 @@ export class GameSession {
           return;
         }
       }
-      this.loadedSkill = this.loadedSkill === command ? null : command;
+      this.loadedSkill = command;
+      if (command === "counterattack") this.clearMovement();
       this.publish();
       return;
     }
-    if (command === "defend" || command === "counterattack") {
+    if (command !== "attack" && command !== "windmill") {
       this.update((candidate) => {
         if (!battle.loadSkill(command)) throw new Error("This action is unavailable.");
-        this.loadedSkill = battle.loadedSkill;
+        if (battle.loadedSkill === "counterattack") this.clearMovement();
         this.applyBattleEvents(candidate, battle, battle.events);
-      });
-      return;
-    }
-    if (command === "smash") {
-      this.update((candidate) => {
-        if (!battle.loadSkill("smash")) throw new Error("This action is unavailable.");
-        this.loadedSkill = battle.loadedSkill;
-        candidate.battle = battle.snapshot();
       });
       return;
     }
@@ -1664,8 +1793,13 @@ export class GameSession {
     );
   }
 
-  private choose = (id: string) => {
-    const p = this.profile?.snapshot;
+  private choose = (id: string, source?: Panel) => {
+    const p = this.currentProfile;
+    if (source === "service" && (!p || !this.service || this.combat || distance(p.position, this.service) > 1)) {
+      this.error = "Move closer to interact.";
+      this.publish();
+      return;
+    }
     if (id === "reset-bindings") {
       this.actions.updateSettings({ bindings: defaultBindings });
       return;
@@ -1720,11 +1854,12 @@ export class GameSession {
       });
       return;
     }
+    const sourcePanel = source ?? this.panel;
     const closes = ["enter", "travel", "complete", "retreat"].includes(id.split(":")[0]);
     this.update(
       (candidate) => this.applyService(candidate, id),
       closes
-        ? () => this.closePanelAfterTransition()
+        ? () => this.closePanelAfterTransition(sourcePanel)
         : id.startsWith("treasure") && !p.treasure
           ? () => this.openPanel("loot")
           : undefined,
@@ -1827,18 +1962,7 @@ export class GameSession {
       case "buy": {
         const item = shopItems.find((entry) => entry.id === arg);
         if (!item || p.gold < item.price) throw new Error("You do not have enough gold.");
-        const entry = {
-          id: item.id,
-          name: item.name,
-          x: 0,
-          y: 0,
-          width: item.width ?? 1,
-          height: item.height ?? 1,
-          quantity: item.quantity,
-          stackLimit: Math.max(1, item.quantity),
-          slot: item.slot,
-          durability: item.max_durability,
-        };
+        const entry = shopInventoryItem(item);
         if (!addItem(p.inventory, entry)) throw new Error("Your bag has no suitable space.");
         p.gold -= item.price;
         this.appendLog(p, "general", `You bought ${item.name}.`);
@@ -1947,10 +2071,10 @@ export class GameSession {
         const progress = p.skills[arg];
         if (progress && progress.rank !== "novice") return;
         if (
-          this.panel !== "service" ||
+          !this.panels.includes("service") ||
           this.service?.id !== "school" ||
           this.serviceMode !== "study" ||
-          range(p.position, this.service) > 1 ||
+          distance(p.position, this.service) > 1 ||
           this.combat
         )
           return;
@@ -1960,9 +2084,9 @@ export class GameSession {
       }
       case "quest": {
         if (
-          this.panel !== "service" ||
+          !this.panels.includes("service") ||
           this.service?.id !== "school" ||
-          range(p.position, this.service) > 1 ||
+          distance(p.position, this.service) > 1 ||
           this.combat
         )
           return;
@@ -2027,7 +2151,7 @@ export class GameSession {
           this.combat ||
           Object.keys(p.pending).length > 0 ||
           !interiorEntrance ||
-          range(p.position, interiorEntrance) > 1
+          distance(p.position, interiorEntrance) > 1
         )
           return;
         this.arriveAtTownLandmark(p, p.thresholdVersion ? "lantern_rest" : p.origin, "dungeon");
@@ -2042,7 +2166,7 @@ export class GameSession {
             p.room !== THRESHOLD_ROOM_COUNT ||
             this.combat ||
             !exit ||
-            range(p.position, exit) > 1 ||
+            distance(p.position, exit) > 1 ||
             !canLeaveForSpindleHollow(p)
           )
             return;
@@ -2061,25 +2185,27 @@ export class GameSession {
     }
   }
 
-  private closePanelAfterTransition() {
-    this.panel = undefined;
+  private closePanelAfterTransition(source?: Panel) {
+    this.panels = this.panels.filter((id) => id !== "service" && id !== source && id !== "loot");
     this.service = undefined;
     this.dialogueView = undefined;
-    this.route = [];
+    this.clearMovement();
   }
 
   readonly actions: GameActions = {
     navigate: (screen) => {
       if (this.busy) return;
-      this.route = [];
-      this.panel = undefined;
+      this.clearMovement();
+      this.panels = [];
+      this.service = undefined;
+      this.dialogueView = undefined;
       this.screen = screen;
       this.error = "";
       if (screen === "title") {
         void this.perform(async () => {
-          if (this.combat && this.profile) {
-            const p = structuredClone(this.profile.snapshot);
-            p.battle = this.combat.snapshot();
+          if ((this.walkingPosition || this.combat) && this.profile) {
+            const p = structuredClone(this.currentProfile!);
+            if (this.combat) p.battle = this.combat.snapshot();
             await this.commit(p);
           }
           await this.saves.setSetting("active", null);
@@ -2120,9 +2246,29 @@ export class GameSession {
       });
     },
     panel: (panel) => {
-      if (this.screen === "world" && (!panel || !this.busy)) this.openPanel(panel);
+      if (this.screen !== "world" || (panel === "debug" && !import.meta.env.DEV)) return;
+      if (!panel) return this.closePanel();
+      this.openPanel(panel);
+      this.saveWalkingPosition();
     },
+    closePanel: (panel) => this.closePanel(panel),
     combat: (command) => this.queueCombat(command),
+    cancelLoadedSkill: () => {
+      if (this.screen !== "world" || !this.profile || !this.loadedSkill) return;
+      if (this.busy) {
+        this.pendingSkillCancel = { characterId: this.profile.id, skill: this.loadedSkill };
+      } else if (this.combat) {
+        const battle = this.combat;
+        this.update((candidate) => {
+          battle.unloadSkill();
+          this.loadedSkill = null;
+          candidate.battle = battle.snapshot();
+        });
+      } else {
+        this.loadedSkill = null;
+        this.publish();
+      }
+    },
     useQuickSlot: (index) => {
       if (this.profile?.snapshot.quickSlots[index] !== "tonic") return false;
       this.useTonic();
@@ -2152,15 +2298,11 @@ export class GameSession {
       });
     },
     useSkillSlot: (index) => {
-      const p = this.profile?.snapshot;
+      const p = this.currentProfile;
       const skill = p?.skillSlots?.[index];
       const command = skill ? skillCommands[skill] : undefined;
-      if (!p || this.busy || this.screen !== "world" || this.panel || !command) return false;
-      if (this.combat?.active) {
-        if (!this.combat.canQueue(command)) return false;
-      } else if (!this.canActivateOutOfCombat(p, command)) {
-        return false;
-      }
+      if (!p || this.busy || this.screen !== "world" || !command) return false;
+      if (!this.canUseSkill(p, command)) return false;
       this.queueCombat(command);
       return true;
     },
@@ -2171,19 +2313,22 @@ export class GameSession {
         this.publish();
       }
     },
+    clickAttack: throttle((enemyId?: string) => {
+      if (enemyId !== undefined) this.actions.attackEnemy(enemyId);
+      else if (this.combat?.active) this.queueCombat("attack");
+    }, { wait: 500, leading: true, trailing: false }),
     attackEnemy: (enemyId) => {
-      const p = this.profile?.snapshot;
-      if (!p?.map || this.busy || this.panel) return;
+      const p = this.currentProfile;
+      if (!p?.map || this.busy) return;
       const mapEnemy = this.findEnemyInMap(p, enemyId);
       if (!mapEnemy) return;
+      this.clearMovement();
       if (this.combat?.active) {
         const index = encounterEnemies(p).findIndex((entry) => entry.id === mapEnemy.id);
-        if (index >= 0) this.combat.target = index;
+        if (index < 0 || !this.combat.enemies[index]?.health) return;
+        this.combat.target = index;
       }
-      if (range(p.position, mapEnemy) <= 1) {
-        this.route = [];
-        this.routeTarget = undefined;
-        this.pendingAttackEnemyId = undefined;
+      if (distance(p.position, mapEnemy) <= 1) {
         this.update(
           (candidate) => {
             const target = this.findEnemyInMap(candidate, mapEnemy.id);
@@ -2195,14 +2340,13 @@ export class GameSession {
         );
         return;
       }
-      this.pendingAttackEnemyId = mapEnemy.id;
-      this.navigateToEnemy(p, mapEnemy);
+      this.approach(p, mapEnemy);
       this.publish();
     },
     choose: this.choose,
     takeLoot: (ids) => {
       const pending = this.profile?.snapshot.pending;
-      if (this.panel !== "loot" || !pending) return;
+      if (!this.panels.includes("loot") || !pending) return;
       const selected = ids ? new Set(ids) : undefined;
       const items = Object.keys(pending).filter((id) => !selected || selected.has(id));
       if (!items.length) return;
@@ -2218,16 +2362,23 @@ export class GameSession {
           this.appendLog(p, "general", "You take the loot.");
         },
         () => {
-          if (this.panel === "loot" && !Object.keys(this.profile?.snapshot.pending ?? {}).length)
-            this.closePanelAfterTransition();
+          if (this.panels.includes("loot") && !Object.keys(this.profile?.snapshot.pending ?? {}).length)
+            this.closePanel("loot");
         },
       );
     },
+    equipToSlot: (id, slot) => this.update((p) => {
+      if (this.combat) throw new Error("Change equipment between encounters.");
+      const item = p.inventory.items.find((entry) => entry.id === id && !entry.equipped);
+      if (!item || !equipItem(p.inventory, id, equipOptionsFor(item, slot)))
+        throw new Error("This gear cannot fit there. Check the slot and available bag space.");
+      this.unlockEquipmentMasteries(p);
+    }),
     moveItem: (id, x, y) =>
       this.update((p) => {
         if (this.combat || !moveItem(p.inventory, id, x, y)) throw new Error("This item cannot fit there.");
       }),
-    interact: this.interact,
+    interact: () => this.interact(),
     updateSettings: (values) => {
       const newSettings = { ...this.settings, ...values };
       if (values.bindings) {
@@ -2251,7 +2402,7 @@ export class GameSession {
   };
 
   pause = () => {
-    this.route = [];
-    this.routeTarget = undefined;
+    this.clearMovement();
+    this.saveWalkingPosition();
   };
 }

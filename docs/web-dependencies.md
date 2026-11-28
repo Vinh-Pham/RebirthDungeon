@@ -43,6 +43,7 @@ The existing `@heroui-pro/react` package needs its licensed artifacts and requir
 | --- | --- |
 | `react-dnd`, `react-dnd-html5-backend` | Connect inventory cells as native browser drag sources and drop targets. Preview against the same placement rules as the save command. [React DnD hooks](https://react-dnd.github.io/react-dnd/docs/api/hooks-overview/), [HTML5 backend](https://react-dnd.github.io/react-dnd/docs/backends/html5/). |
 | `@surdeddd/wmkit` | Attach title-bar drag and viewport bounds to the shared HeroUI game dialog. [Window behavior](wmkit.md), [upstream API](https://github.com/Surdeddd/wmkit/blob/main/docs/api.md). |
+| `@tanstack/pacer` | Share a 500 ms leading-edge throttle for monster clicks on map sprites and encounter labels. [TanStack throttling guide](https://tanstack.com/pacer/latest/docs/framework/vanilla/guides/throttling). |
 | `react-hotkeys-hook` | Register title and world shortcuts in React and dispatch the semantic commands for the player's current bindings. [Upstream](https://github.com/JohannesKlauss/react-hotkeys-hook). |
 
 ## Gameplay and persistence

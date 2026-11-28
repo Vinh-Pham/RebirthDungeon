@@ -149,9 +149,12 @@ describe("LDtk towns", () => {
       await session.initialize();
       const start = session.store.getState().mapView!.position;
       expect(start).toEqual({ x: tree.x, y: tree.y + tree.height });
-      session.step(0, -1);
+      session.holdDirection("walk", 0, -1);
+      session.tick(0.1);
+      session.releaseDirection("walk");
       await vi.waitFor(() => expect(session.store.getState().view.busy).toBe(false), { interval: 1 });
-      expect(session.store.getState().mapView!.position).toEqual(start);
+      expect(session.store.getState().mapView!.position.x).toBe(start.x);
+      expect(session.store.getState().mapView!.position.y).toBeCloseTo(start.y - 0.3);
     } finally {
       await db.delete();
     }

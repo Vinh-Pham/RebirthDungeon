@@ -15,13 +15,15 @@ canvas projections.
 | `src/game/core/` | Character profiles, session coordination and service actions |
 | `src/game/systems/` | ATB, inventory transactions and economy |
 | `src/game/world/world.ts` | ROT maps, FOV, lighting, paths, names, schedulers and Miniplex index |
+| `src/game/world/movement.ts` | Continuous player motion, swept collision and click routes |
 | `src/game/world/ldtk-town.ts` | Town terrain, spawn and landmark import from the LDtk project |
 | `src/game/content/` | Skill, enemy, item data and Ink continuation adapter |
 | `src/game/content/level-experience.ts` | Normal level thresholds, level lookup and XP meter projection |
 | `src/game/persistence/` | Dexie transactions, revisions, settings and local checkpoints |
-| `src/render/WorldCanvas.tsx` | `@pixi/react` application, tilemap, viewport and GSAP movement |
+| `src/render/WorldCanvas.tsx` | `@pixi/react` application, tilemap, viewport and actor presentation |
+| `src/render/PlayerFigure.ts` | Character appearance layers and distance-driven playback of the four Aseprite walk poses |
 | `src/ui/` | HeroUI title, creation, HUD, panels and controls |
-| `src/ui/GameDialog.tsx` | HeroUI overlay lifecycle and wmkit window movement |
+| `src/ui/GameDialog.tsx` | Nonmodal window focus, pointer routing, and wmkit window movement |
 | `src/ui/WorldDialogue.tsx` | HeroUI world interactions anchored to the canvas |
 | `src/ui/GameLog.tsx` | Category tabs, timestamps and retained log display |
 | `src/ui/GameMenu.tsx` | Live vital meters and game panel buttons |
@@ -38,6 +40,12 @@ issues semantic commands. Animation completion never grants gameplay rewards.
 
 UI components use Tailwind utilities in their markup. The game stylesheet
 holds font declarations, shared page defaults, and native meter styling.
+
+Player positions use fractional world coordinates. Integer positions are cell
+centers. Keyboard and pointer movement sweep the same footprint against solids.
+Ground clicks use a straight segment where possible and collision-tested A*
+waypoints around obstacles. Entering a dungeon cell updates fog, room ownership
+and pursuit. The renderer follows the player's position each frame.
 
 LDtk resident markers provide spawn positions. The session simulates their
 movement on a separate seeded stream and publishes it to a dedicated canvas

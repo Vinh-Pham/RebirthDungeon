@@ -55,6 +55,16 @@ it("keeps legacy skill bars empty and persists assigned, swapped skills through 
     expect(view().skillSlots[0]).toBe("defense");
     expect(view().skillSlots[9]).toBe("combat_mastery");
 
+    expect(session.actions.useSkillSlot(0)).toBe(true);
+    expect(view().loadedSkill).toBe("defend");
+    expect(session.actions.useSkillSlot(0)).toBe(false);
+    expect(session.actions.useSkillSlot(9)).toBe(false);
+    expect(view().loadedSkill).toBe("defend");
+    session.actions.cancelLoadedSkill();
+    session.actions.cancelLoadedSkill();
+    expect(view().loadedSkill).toBeUndefined();
+    expect(view().skillCooldowns.defend).toBeUndefined();
+
     const saved = (await saves.load("slots"))!;
     const battle = new Combat(
       {
@@ -90,6 +100,22 @@ it("keeps legacy skill bars empty and persists assigned, swapped skills through 
     expect(resumedView().loadedSkill).toBe("defend");
     expect(resumedView().encounter?.queued).toBe("defend");
     expect((await saves.load("slots"))!.snapshot.battle?.enemies[0].health).toBe(afterSecond);
+    expect(resumed.actions.useSkillSlot(0)).toBe(false);
+    expect(resumed.actions.useSkillSlot(9)).toBe(false);
+    expect(resumedView().loadedSkill).toBe("defend");
+    resumed.actions.cancelLoadedSkill();
+    await resumedIdle();
+    expect(resumedView().loadedSkill).toBeUndefined();
+    expect((await saves.load("slots"))!.snapshot.battle?.guarded).toBe(false);
+
+    // A cancel pressed while the load is saving must also clear the saved guard.
+    expect(resumed.actions.useSkillSlot(0)).toBe(true);
+    expect(resumedView().busy).toBe(true);
+    resumed.actions.cancelLoadedSkill();
+    await resumedIdle();
+    expect(resumedView().loadedSkill).toBeUndefined();
+    expect(resumedView().skillCooldowns.defend).toBeUndefined();
+    expect((await saves.load("slots"))!.snapshot.battle).toMatchObject({ loadedSkill: null, guarded: false });
   } finally {
     await db.delete();
   }
@@ -120,6 +146,8 @@ it("loads skills out of combat, navigates and attacks clicked enemies, and count
     profile.skills.defense = { rank: "F", training: {} };
     profile.skills.windmill = { rank: "9", training: {} };
     profile.skillSlots = profile.skillSlots ?? Array(10).fill(null);
+    profile.skills.counterattack = { rank: "F", training: {} };
+    profile.skillSlots[2] = "counterattack";
     profile.skillSlots[1] = "smash";
     profile.skillSlots[0] = "defense";
     arrive(profile, "lantern_rest");
@@ -137,6 +165,38 @@ it("loads skills out of combat, navigates and attacks clicked enemies, and count
     expect(view().skills.find((skill) => skill.id === "smash")?.cooldown).toBe(3);
     expect(view().skills.find((skill) => skill.id === "defense")?.cooldown).toBe(7);
     expect(view().skills.find((skill) => skill.id === "windmill")?.cooldown).toBe(3.5);
+
+    const position = () => session.store.getState().mapView!.position;
+    const start = position();
+    session.actions.useSkillSlot(0);
+    session.holdDirection("right", 1, 0);
+    session.tick(0.04);
+    expect(position().x - start.x).toBeCloseTo(0.2);
+    session.releaseDirection("right");
+    await idle();
+    session.travelTo({ x: start.x + 1, y: start.y });
+    session.tick(0.04);
+    expect(position().x - start.x).toBeCloseTo(0.4);
+
+    // Loading Counterattack interrupts the route and discards new movement requests.
+    expect(session.actions.useSkillSlot(2)).toBe(false);
+    expect(view().loadedSkill).toBe("defend");
+    session.actions.cancelLoadedSkill();
+    expect(session.actions.useSkillSlot(2)).toBe(true);
+    const planted = position();
+    session.travelTo(start);
+    session.holdDirection("right", 1, 0);
+    session.actions.attackEnemy(session.store.getState().mapView!.map.enemies[0].id);
+    session.tick(0.04);
+    await idle();
+    expect(position()).toEqual(planted);
+    session.actions.cancelLoadedSkill();
+    session.tick(0.04);
+    expect(position()).toEqual(planted);
+    session.travelTo(start);
+    session.tick(0.04);
+    await idle();
+    expect(position().x).toBeCloseTo(start.x);
 
     // Load Smash out of combat.
     expect(session.actions.useSkillSlot(1)).toBe(true);
@@ -167,6 +227,9 @@ it("loads skills out of combat, navigates and attacks clicked enemies, and count
     await idle();
     expect(view().skillCooldowns.smash).toBeUndefined();
     expect(session.actions.useSkillSlot(1)).toBe(true);
+    await idle();
+
+    session.actions.cancelLoadedSkill();
     await idle();
 
     // Load Defense in combat: cooldown stays 0 until blocking an enemy attack.
@@ -273,8 +336,7 @@ it("persists out-of-combat Smash cooldowns across reload, enforces Windmill/Coun
       expect(reloadedView().skillCooldowns.windmill).toBeUndefined();
       expect(reloaded.actions.useSkillSlot(2)).toBe(true);
       await vi.waitFor(() => expect(reloadedView().busy).toBe(false), { interval: 1 });
-      // Toggle Smash back off before dungeon check.
-      expect(reloaded.actions.useSkillSlot(2)).toBe(true);
+      reloaded.actions.cancelLoadedSkill();
       await vi.waitFor(() => expect(reloadedView().busy).toBe(false), { interval: 1 });
     }
 
@@ -327,12 +389,26 @@ it("persists out-of-combat Smash cooldowns across reload, enforces Windmill/Coun
       // Test Counterattack 7s cooldown on counter in combat BEFORE finishing remaining enemy.
       expect(dungeonSession.actions.useSkillSlot(3)).toBe(true);
       await dIdle();
+      const guardedPosition = dungeonSession.store.getState().mapView!.position;
+      dungeonSession.holdDirection("left", -1, 0);
+      dungeonSession.tick(0.02);
+      dungeonSession.releaseDirection("left");
+      await dIdle();
+      expect(dungeonSession.store.getState().mapView!.position).toEqual(guardedPosition);
       for (let i = 0; i < 60 && dView().skillCooldowns.counterattack === undefined && dView().encounter; i++) {
         dungeonSession.tick(0.25);
         await dIdle();
       }
       expect(Math.ceil(dView().skillCooldowns.counterattack ?? 0)).toBe(7);
       expect(dungeonSession.actions.useSkillSlot(3)).toBe(false);
+      dungeonSession.holdDirection("left", -1, 0);
+      dungeonSession.tick(0.01);
+      dungeonSession.releaseDirection("left");
+      await dIdle();
+      expect(dungeonSession.store.getState().mapView!.position.x).toBeLessThan(guardedPosition.x);
+      dungeonSession.travelTo(guardedPosition);
+      dungeonSession.tick(0.02);
+      await dIdle();
 
       // Re-arm Smash once cooled down, engage remaining enemy, and verify stepping in Threshold during active combat keeps cooldown intact.
       if (dView().encounter) {
@@ -354,5 +430,23 @@ it("persists out-of-combat Smash cooldowns across reload, enforces Windmill/Coun
     }
   } finally {
     await db.delete();
+  }
+});
+
+it("accepts the first monster click and drops repeat clicks across targets for 500 ms", () => {
+  vi.useFakeTimers();
+  try {
+    const session = new GameSession();
+    const attack = vi.spyOn(session.actions, "attackEnemy");
+    session.actions.clickAttack("wolf");
+    vi.advanceTimersByTime(499);
+    session.actions.clickAttack("spider");
+    expect(attack.mock.calls).toEqual([["wolf"]]);
+    vi.advanceTimersByTime(1);
+    expect(attack).toHaveBeenCalledTimes(1);
+    session.actions.clickAttack("spider");
+    expect(attack.mock.calls).toEqual([["wolf"], ["spider"]]);
+  } finally {
+    vi.useRealTimers();
   }
 });

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import type { GameSession } from "../game/core/session";
 import { skillSlotKeys, type GameView, type Panel } from "./contracts";
@@ -17,14 +18,23 @@ function ignoreShortcut(event: KeyboardEvent) {
     event.metaKey ||
     event.ctrlKey ||
     event.altKey ||
-    (event.target instanceof Element && Boolean(event.target.closest("[data-log-options]")))
+    (event.target instanceof Element && Boolean(event.target.closest('[data-log-options], [role="listbox"], [role="option"], [role="combobox"][aria-expanded="true"]')))
   );
 }
 
-export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () => void) {
+export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () => void, suspended: boolean) {
   const { actions } = game;
+  useEffect(() => {
+    // Keyup can land on a different element when a dialog opens or focus moves.
+    const release = (event: KeyboardEvent) => game.releaseDirection(event.code || event.key.toLowerCase());
+    window.addEventListener("keyup", release, true);
+    return () => {
+      window.removeEventListener("keyup", release, true);
+      game.pause();
+    };
+  }, [game]);
   useHotkeys("n", () => actions.navigate("creation"), {
-    enabled: view.screen === "title" && !view.busy,
+    enabled: !suspended && view.screen === "title" && !view.busy,
     useKey: true,
     ignoreModifiers: true,
     ignoreEventWhen: (event) => ignoreShortcut(event) || event.repeat,
@@ -42,10 +52,12 @@ export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () 
         return;
       }
       event.preventDefault();
-      actions.panel(view.panel ? undefined : "settings");
+      if (view.panel) actions.panel();
+      else if (view.loadedSkill) actions.cancelLoadedSkill();
+      else actions.panel("settings");
     },
     {
-      enabled: view.screen === "world" && view.panel !== "character" && view.panel !== "log",
+      enabled: !suspended && view.screen === "world",
       enableOnFormTags: Boolean(view.panel),
       enableOnContentEditable: Boolean(view.panel),
       ignoreModifiers: true,
@@ -64,7 +76,7 @@ export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () 
         if (!event.repeat) toggleLog();
         return;
       }
-      if (view.panel) return;
+
       const skillSlot = skillSlotKeys.findIndex((slotKey) => slotKey === key);
       if (skillSlot !== -1) {
         event.preventDefault();
@@ -84,10 +96,10 @@ export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () 
         if (
           key.startsWith("arrow") &&
           event.target instanceof Element &&
-          event.target.closest('[data-game-scroll], [role="tablist"]')
+          event.target.closest('[data-game-scroll], [role="dialog"], [role="tablist"]')
         ) return;
         event.preventDefault();
-        game.step(...direction, event.repeat);
+        if (!event.repeat) game.holdDirection(event.code || key, ...direction);
         return;
       }
 
@@ -103,11 +115,13 @@ export function useGameHotkeys(game: GameSession, view: GameView, toggleLog: () 
         event.preventDefault();
         actions.interact();
       } else if (command && panels.includes(command)) {
-        actions.panel(command as Panel);
+        event.preventDefault();
+        if (view.windows.some(({ id }) => id === command)) actions.closePanel(command as Panel);
+        else actions.panel(command as Panel);
       }
     },
     {
-      enabled: view.screen === "world" && (!view.panel || view.panel === "skills"),
+      enabled: !suspended && view.screen === "world",
       ignoreEventWhen: ignoreShortcut,
     },
   );

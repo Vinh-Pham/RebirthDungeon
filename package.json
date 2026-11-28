@@ -21,6 +21,7 @@
     "@pixi/tilemap": "5.0.2",
     "@react-aria/utils": "^3.34.1",
     "@surdeddd/wmkit": "0.15.0",
+    "@tanstack/pacer": "0.23.1",
     "alea": "1.0.1",
     "dexie": "4.4.7",
     "gsap": "3.15.1",

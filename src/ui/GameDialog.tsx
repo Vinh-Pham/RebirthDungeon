@@ -1,4 +1,4 @@
-import { Button, Modal, Tooltip } from "@heroui/react";
+import { Button, Tooltip } from "@heroui/react";
 import { attachDesktop, createWindowManager, type WindowManager } from "@surdeddd/wmkit";
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Point } from "../app/contracts";
@@ -16,8 +16,8 @@ interface GameDialogProps {
   onClose: () => void;
   positions: Map<string, Point>;
   className?: string;
-  escapeHandledByGame?: boolean;
-  nonModal?: boolean;
+  layer?: number;
+  onActivate?: () => void;
   children: ReactNode;
 }
 
@@ -26,8 +26,7 @@ function WindowTitleBar({
   title,
   onClose,
   positions,
-  nonModal,
-}: Pick<GameDialogProps, "id" | "title" | "onClose" | "positions" | "nonModal">) {
+}: Pick<GameDialogProps, "id" | "title" | "onClose" | "positions">) {
   const titleId = useId();
   const handleRef = useRef<HTMLDivElement>(null);
   const managerRef = useRef<WindowManager | null>(null);
@@ -59,8 +58,8 @@ function WindowTitleBar({
     const screen = viewport();
     const bounds = size();
     const position = positions.get(id) ?? {
-      x: (screen.width - bounds.width) / 2,
-      y: (screen.height - bounds.height) / 2,
+      x: (screen.width - bounds.width) / 2 + 20 * Number(host.dataset.layer ?? 0),
+      y: (screen.height - bounds.height) / 2 + 20 * Number(host.dataset.layer ?? 0),
     };
     wm.setViewport(screen);
     wm.open({
@@ -119,15 +118,9 @@ function WindowTitleBar({
           managerRef.current?.moveBy(id, ...direction);
         }}
       >
-        {nonModal ? (
-          <h2 className="m-0 text-xl wrap-anywhere" id={titleId} data-wm-title="">
-            {title}
-          </h2>
-        ) : (
-          <Modal.Heading className="m-0 text-xl wrap-anywhere" id={titleId} data-wm-title="">
-            {title}
-          </Modal.Heading>
-        )}
+        <h2 className="m-0 text-xl wrap-anywhere" id={titleId} data-wm-title="">
+          {title}
+        </h2>
       </div>
       <Tooltip>
         <Button isIconOnly variant="ghost" aria-label="Close [Esc]" onPress={onClose}>
@@ -149,13 +142,12 @@ export function GameDialog({
   onClose,
   positions,
   className = "",
-  escapeHandledByGame = false,
-  nonModal = false,
+  layer,
+  onActivate,
   children,
 }: GameDialogProps) {
   const frameRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!nonModal) return;
     const frame = frameRef.current;
     const previous = document.activeElement;
     frame?.focus({ preventScroll: true });
@@ -168,42 +160,33 @@ export function GameDialog({
       )
         previous.focus({ preventScroll: true });
     };
-  }, [nonModal]);
+  }, []);
 
-  if (nonModal)
-    return (
-      <div className="window-desktop non-modal-desktop pointer-events-none absolute inset-0 z-4 [grid-area:2/1/3/2]">
-        <section
-          ref={frameRef}
-          role="dialog"
-          aria-label={title}
-          tabIndex={-1}
-          className={`${dialogClasses} ${className}`}
-        >
-          <WindowTitleBar id={id} title={title} onClose={onClose} positions={positions} nonModal />
-          <div className={bodyClasses}>{children}</div>
-        </section>
-      </div>
-    );
   return (
-    <Modal.Backdrop
-      isOpen
-      variant="transparent"
-      isKeyboardDismissDisabled={escapeHandledByGame}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
+    <div
+      className={`window-desktop non-modal-desktop pointer-events-none inset-0 [contain:strict] data-[skill-window]:[grid-area:2/1/3/2] ${layer === undefined ? "fixed z-10" : "absolute"}`}
+      data-layer={layer}
+      data-skill-window={id === "skills" || undefined}
+      style={layer === undefined ? undefined : { zIndex: 5 + layer }}
     >
-      <Modal.Container
-        className="window-desktop relative h-[var(--visual-viewport-height,100dvh)] min-h-0 w-full! flex-none p-0! animate-none!"
-        size="lg"
-        scroll="inside"
+      <section
+        ref={frameRef}
+        role="dialog"
+        aria-label={title}
+        tabIndex={-1}
+        onPointerDownCapture={onActivate}
+        onFocusCapture={onActivate}
+        onKeyDown={(event) => {
+          if (layer === undefined && event.key === "Escape" && !event.defaultPrevented) {
+            event.preventDefault();
+            onClose();
+          }
+        }}
+        className={`pointer-events-auto flex flex-col ${dialogClasses} ${className}`}
       >
-        <Modal.Dialog className={`${dialogClasses} ${className}`} aria-label={title}>
-          <WindowTitleBar id={id} title={title} onClose={onClose} positions={positions} />
-          <div className={bodyClasses}>{children}</div>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+        <WindowTitleBar id={id} title={title} onClose={onClose} positions={positions} />
+        <div className={bodyClasses}>{children}</div>
+      </section>
+    </div>
   );
 }

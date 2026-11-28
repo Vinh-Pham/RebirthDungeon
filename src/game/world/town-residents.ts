@@ -1,5 +1,5 @@
 import Alea from "alea";
-import { occupied, type Point, type TownResident, type WorldMap } from "./world";
+import { overlapsCell, occupied, type Point, type TownResident, type WorldMap } from "./world";
 
 export const residentRoamSeconds = 0.8;
 
@@ -31,7 +31,7 @@ export function roamTownResidents(
       .filter(
         (point) =>
           distance(point, home) <= roamRadius &&
-          distance(point, player) > 0 &&
+          !overlapsCell(player, point) &&
           !occupied(map, point) &&
           map.tiles[point.y * map.width + point.x] !== interiorFloor &&
           !current.some((other) => distance(point, other) === 0),

@@ -19,26 +19,22 @@ export function WorldMinimap({ view, location }: { view: MapView; location: stri
   const { map, position, visible, explored } = view;
   const size = map.height * cellSize;
 
+  const terrain = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const ctx = canvasRef.current?.getContext("2d");
+    const image = (terrain.current ??= document.createElement("canvas"));
+    image.width = map.width * cellSize;
+    image.height = size;
+    const ctx = image.getContext("2d");
     if (!ctx) return;
     const known = explored && new Set(explored);
-    const mapWidth = map.width * cellSize;
-    const playerCenterX = (position.x + 0.5) * cellSize;
-    const offsetX =
-      mapWidth <= size ? (size - mapWidth) / 2 : -Math.max(0, Math.min(mapWidth - size, playerCenterX - size / 2));
-    const startX = Math.max(0, Math.floor(-offsetX / cellSize));
-    const endX = Math.min(map.width, Math.ceil((size - offsetX) / cellSize));
-
-    ctx.clearRect(0, 0, size, size);
     for (let y = 0; y < map.height; y++) {
-      for (let x = startX; x < endX; x++) {
+      for (let x = 0; x < map.width; x++) {
         const cell = key(x, y);
         const inSight = visible ? visible.has(cell) : !known;
         if (!inSight && !known?.has(cell)) continue;
         const kind = map.tiles[y * map.width + x];
         ctx.fillStyle = inSight ? (terrainColors[kind] ?? "#407080") : kind === 1 ? "#344a5a" : "#28353e";
-        ctx.fillRect(offsetX + x * cellSize, y * cellSize, cellSize, cellSize);
+        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
       }
     }
     const closedGates = (map.gates ?? []).filter(({ x, y }) => map.tiles[y * map.width + x] === CLOSED_DUNGEON_GATE);
@@ -51,7 +47,7 @@ export function WorldMinimap({ view, location }: { view: MapView; location: stri
         continue;
       }
       ctx.fillStyle = "id" in marker && marker.id !== "gate" ? "#b0a987" : "#5bbfc5";
-      ctx.fillRect(offsetX + marker.x * cellSize, marker.y * cellSize, cellSize, cellSize);
+      ctx.fillRect(marker.x * cellSize, marker.y * cellSize, cellSize, cellSize);
     }
     ctx.fillStyle = "#576069";
     for (const tree of map.largeTrees ?? []) {
@@ -60,16 +56,26 @@ export function WorldMinimap({ view, location }: { view: MapView; location: stri
         for (let dx = 0; dx < tree.width; dx++) cells.push(key(tree.x + dx, tree.y + dy));
       }
       if (visible && !cells.some((cell) => visible.has(cell) || known?.has(cell))) continue;
-      ctx.fillRect(offsetX + tree.x * cellSize, tree.y * cellSize, tree.width * cellSize, tree.height * cellSize);
+      ctx.fillRect(tree.x * cellSize, tree.y * cellSize, tree.width * cellSize, tree.height * cellSize);
     }
     const npcInset = (cellSize - npcMarkerSize) / 2;
     ctx.fillStyle = npcMarkerColor;
     for (const { x, y } of npcMarkers) {
-      ctx.fillRect(offsetX + x * cellSize + npcInset, y * cellSize + npcInset, npcMarkerSize, npcMarkerSize);
+      ctx.fillRect(x * cellSize + npcInset, y * cellSize + npcInset, npcMarkerSize, npcMarkerSize);
     }
+  }, [map, visible, explored, size]);
 
-    const x = offsetX + position.x * cellSize;
-    const y = position.y * cellSize;
+  useEffect(() => {
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!ctx || !terrain.current) return;
+    const mapWidth = map.width * cellSize;
+    const playerCenterX = (position.x + 0.5) * cellSize;
+    const offsetX =
+      mapWidth <= size ? (size - mapWidth) / 2 : -Math.max(0, Math.min(mapWidth - size, playerCenterX - size / 2));
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(terrain.current, Math.round(offsetX), 0);
+    const x = Math.round(offsetX + position.x * cellSize);
+    const y = Math.round(position.y * cellSize);
     ctx.fillStyle = "#28353e";
     ctx.fillRect(x - 2, y - 2, cellSize + 4, cellSize + 4);
     ctx.fillStyle = "#f2ec8b";

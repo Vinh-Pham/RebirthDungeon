@@ -7,14 +7,14 @@ window.
 
 Character, Skills, Journal, Inventory, Moon Gates, Settings, Log, loot,
 and character deletion use the same [GameDialog](../src/ui/GameDialog.tsx)
-shell. The game presents one modal at a time. HeroUI owns modal focus and
-dismissal. The transparent backdrop keeps the map and HUD undimmed while
-blocking interaction with the map during a modal dialog.
+shell. Multiple windows can stay open together. Clicking a window raises it.
+Clicking outside reaches the map, HUD, or another window. Escape closes the
+front window, and each close control dismisses its own window.
 
 World interactions use the [WorldDialogue](../src/ui/WorldDialogue.tsx)
 overlay, which spans the bottom of the canvas and scrolls longer menus.
 
-The shell attaches the wmkit desktop controller after the HeroUI portal
+The shell attaches the wmkit desktop controller when the window
 mounts. wmkit handles pointer movement and clamps the whole frame to the
 available viewport. The dialog sizes to its content and scrolls its body
 when needed. It remembers its position when reopened during the current

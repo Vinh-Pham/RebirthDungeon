@@ -1,35 +1,12 @@
 import { useCallback, type ComponentProps } from "react";
 import { Button, Tooltip } from "@heroui/react";
 import { useDrag, useDrop } from "react-dnd";
-import { skillSlotKeys, type CombatCommand, type GameActions, type GameView } from "../app/contracts";
+import { skillSlotKeys, type GameActions, type GameView } from "../app/contracts";
+import { combatCommands } from "../app/combatCommands";
 import { skillCooldownSeconds, tonicHealing } from "../game/systems/combat";
 
 const tonicIcon = "items/consumables/hp-30-potion.png";
 const tonicDescription = "Restores HP immediately without interrupting loaded skills.";
-
-const commands = {
-  attack: ["Normal Attack", "Strikes one enemy and interrupts Smash.", "frames/skill_attack.png"],
-  defend: [
-    "Defend",
-    "Guards against the next Normal Attack and restores stamina. Smash breaks your guard.",
-    "frames/skill_defense.png",
-  ],
-  smash: [
-    "Smash",
-    "Breaks Defend and bypasses its damage reduction. Normal Attack interrupts it.",
-    "frames/skill_smash.png",
-  ],
-  counterattack: [
-    "Counterattack",
-    "Prepares a counter that strikes back when an enemy attacks.",
-    "frames/skill_counterattack.png",
-  ],
-  windmill: [
-    "Windmill",
-    "Sweeps in a circle, striking every living enemy in the encounter.",
-    "frames/skill_windmill_sweep.png",
-  ],
-} satisfies Record<Exclude<CombatCommand, "tonic">, [string, string, string]>;
 
 type Stat = [string, string | number];
 type Skill = GameView["skills"][number];
@@ -78,7 +55,7 @@ function ActionIcon({
   return (
     <Tooltip delay={300}>
       <Button
-        className="action-icon relative bg-black/35 size-11 p-0 disabled:cursor-not-allowed data-[movable=true]:cursor-grab data-[movable=true]:opacity-100 data-[cooling-down=true]:cursor-not-allowed data-[cooling-down=true]:opacity-100 data-[drop-target=true]:shadow-[inset_0_0_0_2px_var(--accent)] [&[data-skill-category]]:bg-[var(--skill-icon-background)] data-[skill-category=combat]:[--skill-icon-background:#a3512a] data-[skill-category=magic]:[--skill-icon-background:#2e609f] data-[skill-category=life]:[--skill-icon-background:#957521] [&[data-skill-category][aria-pressed=true]]:shadow-[inset_0_0_0_2px_var(--accent)]"
+        className="action-icon relative bg-black/35 size-11 p-0 disabled:cursor-not-allowed data-[movable=true]:cursor-grab data-[movable=true]:opacity-100 data-[cooling-down=true]:cursor-not-allowed data-[cooling-down=true]:opacity-100 data-[drop-target=true]:shadow-[inset_0_0_0_2px_var(--accent)] [&[data-skill-category]]:bg-[var(--skill-icon-background)] data-[skill-category=combat]:[--skill-icon-background:var(--combat-skill-background)] data-[skill-category=magic]:[--skill-icon-background:#2e609f] data-[skill-category=life]:[--skill-icon-background:#957521] [&[data-skill-category][aria-pressed=true]]:shadow-[inset_0_0_0_2px_var(--accent)]"
         variant={highlighted ? "primary" : empty ? "outline" : "secondary"}
         isIconOnly
         isDisabled={disabled}
@@ -159,7 +136,7 @@ function SkillSlot({
   const command = skill?.command;
   const hotkey = skillSlotKeys[index];
   const [name, description, icon] = command
-    ? commands[command]
+    ? combatCommands[command]
     : [
         "Empty",
         editor ? "Drop a skill here or choose this slot after selecting a skill." : "Open Skills to assign a skill.",
@@ -227,9 +204,10 @@ function SkillSlot({
   if (cooldownSeconds > 0) stats.push(["Cooling down", `${cooldownSeconds}s`]);
 
   const loaded = Boolean(command && command !== "attack" && view.loadedSkill === command);
-  const press = () => {
+  const press: NonNullable<ComponentProps<typeof Button>["onPress"]> = (event) => {
     if (!editor) {
-      if (command) actions.useSkillSlot(index);
+      if (command === "attack" && view.encounter && event.pointerType !== "keyboard") actions.clickAttack();
+      else if (command) actions.useSkillSlot(index);
       else actions.panel("skills");
     } else if (editor.selected && !selected) {
       placeSkill(actions, editor.selected, index);
@@ -299,7 +277,7 @@ export function SkillSource({
   select: SlotEditor["select"];
 }) {
   const { id, label, command } = skill;
-  const icon = command && id !== "combat_mastery" ? commands[command][2] : `frames/skill_${id}.png`;
+  const icon = command && id !== "combat_mastery" ? combatCommands[command][2] : `frames/skill_${id}.png`;
   const [, drag] = useDrag<SkillSelection>({
     type: dragType,
     canDrag: !busy && Boolean(command),
@@ -318,7 +296,7 @@ export function SkillSource({
   if (!command)
     return (
       <span
-        className="skill-passive-icon grid place-items-center data-[skill-category=combat]:bg-[#a3512a] data-[skill-category=magic]:bg-[#2e609f] data-[skill-category=life]:bg-[#957521]"
+        className="skill-passive-icon grid place-items-center data-[skill-category=combat]:bg-[var(--combat-skill-background)] data-[skill-category=magic]:bg-[#2e609f] data-[skill-category=life]:bg-[#957521]"
         data-skill-category={skill.category}
       >
         <img
@@ -329,7 +307,7 @@ export function SkillSource({
         />
       </span>
     );
-  const [name] = commands[command];
+  const [name] = combatCommands[command];
   return (
     <ActionIcon
       ref={connect}

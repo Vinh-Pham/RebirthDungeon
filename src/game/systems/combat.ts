@@ -42,6 +42,7 @@ export interface EnemyState {
   wounds?: number;
 }
 export interface CombatEvent {
+  swordSwingTarget?: number;
   message: string;
   damage: number;
   actor: "player" | "enemy";
@@ -196,6 +197,7 @@ export class Combat {
   canQueue(action: CombatAction, target = this.target) {
     if (
       !this.active ||
+      (this.loadedSkill !== null && this.loadedSkill !== action) ||
       costs[action] === undefined ||
       this.isOnCooldown(action) ||
       this.stamina < this.cost(action) ||
@@ -206,7 +208,7 @@ export class Combat {
     return this.hasLearned(action);
   }
   canLoad(action: LoadableSkill) {
-    if (!this.active || this.isOnCooldown(action) || this.stamina < this.cost(action)) return false;
+    if (this.loadedSkill || !this.active || this.isOnCooldown(action) || this.stamina < this.cost(action)) return false;
     return this.hasLearned(action);
   }
   unloadSkill() {
@@ -215,11 +217,6 @@ export class Combat {
     this.countering = false;
   }
   loadSkill(action: LoadableSkill) {
-    if (this.isOnCooldown(action)) return false;
-    if (this.loadedSkill === action) {
-      this.unloadSkill();
-      return true;
-    }
     if (!this.canLoad(action)) return false;
     this.loadedSkill = action;
     this.guarded = action === "defend";
@@ -239,8 +236,9 @@ export class Combat {
     if (target < 0) return this.events;
     this.target = target;
     if (this.loadedSkill && this.isOnCooldown(this.loadedSkill)) this.unloadSkill();
-    const action: CombatAction =
-      explicitAction ?? (this.loadedSkill === "smash" || this.loadedSkill === "windmill" ? this.loadedSkill : "attack");
+    // Selecting a target keeps a reactive skill armed until an incoming strike.
+    if (!explicitAction && (this.loadedSkill === "defend" || this.loadedSkill === "counterattack")) return this.events;
+    const action = explicitAction ?? this.loadedSkill ?? "attack";
     if (!this.canQueue(action, target)) return this.events;
     this.playerAct(action);
     return this.events;
@@ -312,7 +310,7 @@ export class Combat {
     weaponWear = 0,
     armorHit = false,
   ) {
-    this.events.push({
+    const event: CombatEvent = {
       message,
       damage,
       actor,
@@ -320,7 +318,9 @@ export class Combat {
       training,
       weaponWear,
       armorHit,
-    });
+    };
+    this.events.push(event);
+    return event;
   }
   private playerAct(action: CombatAction) {
     if (this.stamina < this.cost(action) || this.isOnCooldown(action)) return;
@@ -419,7 +419,7 @@ export class Combat {
     if (action === "windmill" && targets.length >= 4) training.push("attack_4_or_more_enemies");
     if (action === "windmill" && targets.filter((target) => target.health === 0).length >= 4)
       training.push("defeat_4_or_more_enemies");
-    this.emit(
+    const strike = this.emit(
       action === "windmill"
         ? `Windmill hits ${targets.length} ${targets.length === 1 ? "enemy" : "enemies"} for ${totalDamage} damage.`
         : action === "smash" && enemy.intent === "defend"
@@ -431,21 +431,23 @@ export class Combat {
       training,
       exhausted ? 0 : action === "smash" ? 30 : 25,
     );
+    if (action === "attack" && !exhausted && this.player.weapon_type === "sword") strike.swordSwingTarget = this.target;
     if (enemy.health <= 0)
       this.target = Math.max(
         0,
         this.enemies.findIndex((e) => e.health > 0),
       );
   }
-  advance(dt: number) {
+  advance(dt: number, inReach: (index: number) => boolean = () => true) {
+    const canResolve = (enemy: EnemyState, index: number) => enemy.intent === "defend" || inReach(index);
     this.events = [];
     if (!Number.isFinite(dt) || dt <= 0) return this.events;
     let remaining = dt;
     while (remaining > 1e-10 && this.active) {
       let boundary = remaining;
-      for (const enemy of this.enemies)
-        if (enemy.health > 0)
-          boundary = Math.min(boundary, Math.max(0, (1 - enemy.gauge) * (3.5 + this.enemies.indexOf(enemy) * 0.5)));
+      for (const [index, enemy] of this.enemies.entries())
+        if (enemy.health > 0 && canResolve(enemy, index))
+          boundary = Math.min(boundary, Math.max(0, (1 - enemy.gauge) * (3.5 + index * 0.5)));
       for (const cd of Object.values(this.cooldowns)) {
         if (cd !== undefined && cd > 1e-10) boundary = Math.min(boundary, cd);
       }
@@ -459,8 +461,8 @@ export class Combat {
         if (enemy.health > 0) enemy.gauge = Math.min(1, enemy.gauge + boundary / (3.5 + index * 0.5));
       remaining = Math.max(0, remaining - boundary);
       let resolved = false;
-      for (const enemy of this.enemies) {
-        if (!this.active || enemy.health <= 0 || enemy.gauge < 1 - 1e-10) continue;
+      for (const [index, enemy] of this.enemies.entries()) {
+        if (!this.active || enemy.health <= 0 || enemy.gauge < 1 - 1e-10 || !canResolve(enemy, index)) continue;
         resolved = true;
         enemy.gauge = 0;
         if (enemy.intent === "defend")

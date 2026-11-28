@@ -9,6 +9,10 @@ movement, ATB combat, item footprints, equipment, skills/training, quests,
 services, Moon Gates and Dexie character saves. HeroUI supplies the interface,
 and `@pixi/react`, tilemap and viewport supply the world canvas.
 
+Players can walk and stop between tile centers. Holding two directions moves
+diagonally at the same speed as walking straight. Clicks on open ground lead
+to the selected point, and walls allow sliding along their edges.
+
 Lantern Rest and Spindle Hollow load from
 [towns.ldtk](../assets/maps/towns.ldtk). The importer reads terrain and
 service markers, and existing characters pick up town edits on load or
@@ -35,7 +39,7 @@ grounds. Players can walk through their tiles. Clicking a townsperson is
 treated as clicking the ground, and there is no dialogue or combat.
 
 Two Gray Wolves and two White Wolves roam the grass in Lantern Rest's
-southeast corner. Click a wolf or walk into its tile to fight it. Each
+southeast corner. Click a wolf or walk into it to fight it. Each
 defeated wolf respawns after two minutes, and its timer persists when the
 player leaves or reloads. Wolf battles award XP and gold independently of
 Threshold progress. The [Gray Wolf](https://wiki.mabinogiworld.com/view/Wolf_(Family)#Gray_Wolf)
@@ -98,14 +102,24 @@ icons use original Dungeon-20 pixel art on the shared orange backing.
 Windmill uses a static sword icon with a circular sweep in the Skills window and the HUD.
 Skill slots start empty. Drag an active skill icon directly to a HUD slot, or
 select the icon and then the slot. Combat Mastery assigns Normal Attack.
+With a sword equipped, a Normal Attack plays a five-frame swing toward the
+struck enemy after the combat result is saved. Reduced motion suppresses the swing.
 Drag a HUD slot to move or swap it. While Skills is open, select a HUD slot
 to clear it with the window's Clear button, or focus the slot and press
 Delete. Assignments are saved per character.
+A silver-framed thought bubble above the player's head uses the same icon
+and background color as the loaded skill's hotbar slot.
+Click the bubble or press Escape with no panel open to cancel. While a skill
+is loaded, further hotbar presses leave it prepared. Targeting a monster with Defense or Counterattack prepared
+holds the stance until the monster strikes. A block, counter, or guard break
+clears the bubble.
+
 Hotbar tooltips show the current rank of assigned skills. During combat, the
 player's ATB gauge appears beneath their sprite. Skill tooltips also show
 damage and stamina costs, and the bar highlights the queued
-skill. Tonic quick slots use the assignments from Inventory. Visible enemies
-show their name, intent, HP and ATB on the map and can be selected there.
+skill. Tonic quick slots use the assignments from Inventory. Each visible enemy
+in an encounter has a plain-text name above its sprite. The selected target's
+name appears in yellow. Clicking the name or the sprite targets the enemy.
 The Loot dialog shows item stacks with their counts. All stacks start
 selected, and players can take selected stacks or take everything.
 

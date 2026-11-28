@@ -21,6 +21,18 @@ const player = {
 };
 const enemy = { name: "Spider", health: 100, damage_min: 8, damage_max: 8 };
 describe("ported gameplay rules", () => {
+  it("holds a distant enemy's charged attack until that enemy reaches the player", () => {
+    const battle = new Combat(player, [enemy, enemy]);
+    for (const foe of battle.enemies) foe.intent = "attack";
+    battle.advance(4, index => index === 1);
+    expect(battle.health).toBe(92);
+    expect(battle.enemies[0]).toMatchObject({ gauge: 1, actions: 0 });
+    battle.advance(10, () => false);
+    expect(battle.health).toBe(92);
+    battle.advance(0.01, index => index === 0);
+    expect(battle.health).toBe(84);
+    expect(battle.enemies[0].actions).toBe(1);
+  });
   it("starts each level at the XP threshold used by the progress bar", () => {
     expect(xpForLevel(1)).toBe(0);
     expect(xpForLevel(2)).toBe(400);
@@ -37,7 +49,7 @@ describe("ported gameplay rules", () => {
       expect(levelForXp(threshold)).toBe(level);
     }
   });
-  it("executes back-to-back attacks immediately without an ATB delay and replaces loaded skills", () => {
+  it("executes back-to-back attacks immediately without an ATB delay and requires cancellation before loading a different skill", () => {
     const battle = new Combat(player, [enemy]);
     battle.queue("attack");
     expect(battle.enemies[0].health).toBe(95);
@@ -45,7 +57,11 @@ describe("ported gameplay rules", () => {
     expect(battle.enemies[0].health).toBe(90);
     battle.loadSkill("smash");
     expect(battle.loadedSkill).toBe("smash");
-    battle.loadSkill("defend");
+    expect(battle.loadSkill("defend")).toBe(false);
+    expect(battle.loadSkill("smash")).toBe(false);
+    expect(battle.loadedSkill).toBe("smash");
+    battle.unloadSkill();
+    expect(battle.loadSkill("defend")).toBe(true);
     expect(battle.loadedSkill).toBe("defend");
     expect(battle.guarded).toBe(true);
   });
@@ -56,6 +72,15 @@ describe("ported gameplay rules", () => {
     battle.useTonic();
     expect(battle.health).toBe(70);
     expect(battle.loadedSkill).toBe("smash");
+  });
+  it("cues a sword swing on the struck target even when a finishing blow changes the selection", () => {
+    const battle = new Combat({ ...player, weapon_type: "sword", unarmed_min: 1 }, [enemy, { ...enemy, health: 1 }]);
+    expect(battle.executeAttack(1).map(event => event.swordSwingTarget)).toEqual([1]);
+    expect(battle.target).toBe(0);
+    expect(battle.executeAttack(0, "smash").every(event => event.swordSwingTarget === undefined)).toBe(true);
+    battle.stamina = 0;
+    expect(battle.executeAttack(0)[0].swordSwingTarget).toBeUndefined();
+    expect(new Combat(player, [enemy]).executeAttack()[0].swordSwingTarget).toBeUndefined();
   });
   it("reports ranked action costs and damage before mitigation", () => {
     const battle = new Combat(
@@ -189,6 +214,26 @@ describe("ported gameplay rules", () => {
     expect(equipmentSlot(amulet)).toBe("accessory_1");
     expect(ring.equipped).toBe(true);
     expect(bracelet).toMatchObject({ equipped: false, x: 2, y: 0 });
+    expect(equipItem(inventory, bracelet.id, { targetSlot: "accessory_2" })).toBe(true);
+    expect(equipmentSlot(bracelet)).toBe("accessory_2");
+    expect(ring.equipped).toBe(false);
+    expect(amulet.equipped).toBe(true);
+  });
+  it("honors an explicit drop slot when another sword is already equipped", () => {
+    const blade = { id: "blade", name: "Blade", x: 0, y: 0, width: 1, height: 2, slot: "main_hand", quantity: 1, stackLimit: 1 };
+    const inventory: Inventory = { width: 1, height: 2, items: [{ ...blade, id: "old", equipped: true }, blade] };
+    const options = { canOffHand: true, isOneHandedSword: () => true };
+    expect(equipItem(inventory, blade.id, { ...options, targetSlot: "armor" })).toBe(false);
+    expect(equipItem(inventory, blade.id, { ...options, targetSlot: "main_hand" })).toBe(true);
+    expect(inventory.items[0].equipped).toBe(false);
+    expect(equipmentSlot(blade)).toBe("main_hand");
+    expect(equipItem(inventory, "old", { ...options, targetSlot: "off_hand" })).toBe(true);
+    expect(equipmentSlot(inventory.items[0])).toBe("off_hand");
+    expect(moveItem(inventory, "old", 0, 1)).toBe(false);
+    expect(inventory.items[0]).toMatchObject({ equipped: true, handSlot: "off_hand" });
+    expect(moveItem(inventory, "old", 0, 0)).toBe(true);
+    expect(inventory.items[0]).toMatchObject({ equipped: false, x: 0, y: 0 });
+    expect(inventory.items[0].handSlot).toBeUndefined();
   });
   it("all authored combat skill catalogs retain rank tables", () => {
     expect(Object.keys(skillCatalog)).toHaveLength(11);
@@ -215,6 +260,18 @@ describe("ported gameplay rules", () => {
     expect(battle.cooldownRemaining("smash")).toBe(0);
     expect(battle.canLoad("smash")).toBe(true);
   });
+  it.each(["defend", "counterattack"] as const)("keeps %s loaded when targeting a monster until it strikes", (skill) => {
+    const battle = new Combat(player, [enemy, enemy]);
+    expect(battle.loadSkill(skill)).toBe(true);
+    expect(battle.executeAttack(1)).toEqual([]);
+    expect(battle.target).toBe(1);
+    expect(battle.enemies[1].health).toBe(enemy.health);
+    battle.advance(3.5); // The first monster defends.
+    expect(battle.loadedSkill).toBe(skill);
+    battle.advance(3.5); // Its next action is a normal attack.
+    expect(battle.loadedSkill).toBeNull();
+    expect(battle.cooldownRemaining(skill)).toBeGreaterThan(0);
+  });
   it("starts Defense 7s cooldown only when blocking an attack, not on cancel or guard break", () => {
     const blocked = new Combat(player, [enemy]);
     blocked.enemies[0].intent = "attack";
@@ -240,6 +297,7 @@ describe("ported gameplay rules", () => {
     broken.loadSkill("defend");
     broken.advance(0.1);
     expect(broken.cooldownRemaining("defend")).toBe(0);
+    expect(broken.loadedSkill).toBeNull();
   });
   it("starts Counterattack cooldown only after countering (7s normal, 4s knuckles)", () => {
     const sword = new Combat(

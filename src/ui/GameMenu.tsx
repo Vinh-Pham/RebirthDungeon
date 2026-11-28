@@ -69,6 +69,8 @@ export function GameMenu({ view, actions }: { view: GameView; actions: GameActio
             className="max-[570px]:h-auto max-[570px]:min-h-8 max-[570px]:w-full max-[570px]:min-w-0 max-[570px]:p-1 max-[570px]:text-[12px] max-[570px]:whitespace-normal [@media(max-height:550px)]:text-[12px] max-[360px]:px-0.5! max-[360px]:text-[10px]!"
             variant="ghost"
             key={panel}
+            data-panel={panel}
+            aria-expanded={view.windows.some(({ id }) => id === panel)}
             onPress={() => actions.panel(panel)}
           >
             {panel[0].toUpperCase() + panel.slice(1)} [{view.settings.bindings[panel]?.toUpperCase() || "Esc"}]

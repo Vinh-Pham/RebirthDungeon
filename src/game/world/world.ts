@@ -7,6 +7,13 @@ export interface Point {
   x: number;
   y: number;
 }
+// An integer world position is the center of its terrain cell.
+export const cellAt = ({ x, y }: Point): Point => ({ x: Math.floor(x + 0.5), y: Math.floor(y + 0.5) });
+export const playerRadius = 0.2;
+export const overlapsCell = (position: Point, cell: Point) =>
+  Math.abs(position.x - cell.x) < 0.5 + playerRadius - 1e-9 &&
+  Math.abs(position.y - cell.y) < 0.5 + playerRadius - 1e-9;
+
 export interface Landmark extends Point {
   id: string;
   name: string;
@@ -70,6 +77,8 @@ export const BUSH = 7;
 export const DIRT_PATH = 8;
 export const key = (x: number, y: number) => `${x},${y}`;
 export const walkable = (map: WorldMap, x: number, y: number) =>
+  Number.isInteger(x) &&
+  Number.isInteger(y) &&
   x >= 0 &&
   y >= 0 &&
   x < map.width &&
@@ -270,7 +279,7 @@ export function occupied(map: WorldMap, point: Point): boolean {
     map.enemies.some((item) => item.x === point.x && item.y === point.y)
   );
 }
-export function advanceWorldActors(map: WorldMap, target: Point, room?: number): MapEnemy[] {
+export function advanceWorldActors(map: WorldMap, target: Point, room?: number, player = target): MapEnemy[] {
   const result = map.enemies.map((enemy) => ({ ...enemy }));
   const activeEnemies = room === undefined ? result : result.filter((enemy) => enemy.room === room);
   if (!activeEnemies.length) return result;
@@ -306,7 +315,7 @@ export function advanceWorldActors(map: WorldMap, target: Point, room?: number):
     if (Math.abs(enemy.x - target.x) + Math.abs(enemy.y - target.y) <= 1) continue;
     const route = actors.length === 1 ? findPath(live, enemy, target) : pursuitPath(live, enemy, target);
     const next = route[0];
-    if (next && !(next.x === target.x && next.y === target.y) && !occupied(live, next)) Object.assign(enemy, next);
+    if (next && !overlapsCell(player, next) && !occupied(live, next)) Object.assign(enemy, next);
   }
   for (const actor of actors)
     actor.enemy.due = Math.max(1e-8, speed.getTime() + (speed.getTimeOf(actor) ?? 1) - elapsed);

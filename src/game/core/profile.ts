@@ -21,6 +21,7 @@ import {
   walkable,
   type WorldMap,
 } from "../world/world";
+import { fitsAt } from "../world/movement";
 import { createLegacyDungeon } from "../world/legacy-threshold";
 
 export type LogCategory = "general" | "combat" | "character";
@@ -468,12 +469,19 @@ export function validateProfile(value: unknown): value is SavedProfile {
     !isLocation(value.location) ||
     !isTown(value.origin) ||
     (value.thresholdVersion !== undefined && value.thresholdVersion !== 2 && value.thresholdVersion !== 3) ||
-    !isPoint(value.position) ||
+    !record(value.position) ||
+    !finite(value.position.x) ||
+    !finite(value.position.y) ||
     !record(value.layouts) ||
     !Object.values(value.layouts).every(validMap) ||
     !record(value.explored) ||
     (value.location !== "arrival" &&
-      (!validMap(value.map) || !walkable(value.map, value.position.x, value.position.y))) ||
+      (!validMap(value.map) ||
+        !fitsAt(
+          value.map,
+          { x: value.position.x, y: value.position.y },
+          (map, cell) => !walkable(map, cell.x, cell.y),
+        ))) ||
     !Array.isArray(value.gates) ||
     !value.gates.every(isTown) ||
     !record(value.inventory) ||

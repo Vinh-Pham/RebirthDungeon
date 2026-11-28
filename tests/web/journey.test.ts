@@ -247,7 +247,9 @@ it("wins the first encounter with a new character and takes its loot", async () 
   };
   try {
     await session.initialize();
-    session.step(1, 0);
+    session.holdDirection("walk", 1, 0);
+    session.tick(0.1);
+    session.releaseDirection("walk");
     await idle();
     expect(view().encounter).toBeDefined();
     for (let turn = 0; view().encounter && turn < 300; turn++) {

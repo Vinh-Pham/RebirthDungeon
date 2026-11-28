@@ -1,3 +1,4 @@
+import type { EquipOptions, InventoryItem } from "../systems/inventory";
 import { pouches } from "./stacks";
 import { canLeaveForSpindleHollow, starterItems, thresholdCleared } from "./profile";
 import type { ActionOption } from "../../app/contracts";
@@ -31,6 +32,31 @@ interface ShopItem {
   weapon_type?: string;
 }
 export const shopItems = blacksmith.categories.flatMap<ShopItem>((category) => category.items);
+
+export function shopInventoryItem(item: ShopItem): InventoryItem {
+  return {
+    id: item.id,
+    name: item.name,
+    x: 0,
+    y: 0,
+    width: item.width ?? 1,
+    height: item.height ?? 1,
+    quantity: item.quantity,
+    stackLimit: Math.max(1, item.quantity),
+    slot: item.slot,
+    durability: item.max_durability,
+  };
+}
+
+export function equipOptionsFor(item: InventoryItem, targetSlot?: EquipOptions["targetSlot"]): EquipOptions {
+  return {
+    targetSlot,
+    canOffHand: isOneHandedSword(item),
+    twoHanded: isTwoHandedWeapon(item),
+    isOneHandedSword,
+    isTwoHanded: isTwoHandedWeapon,
+  };
+}
 
 export function itemWeaponDefinition(item: { id: string }) {
   const sword = swords.find((entry) => entry.id === item.id);

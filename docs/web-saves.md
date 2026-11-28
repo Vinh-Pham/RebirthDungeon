@@ -5,6 +5,9 @@ and settings in the current IndexedDB database. Character files and previous
 save databases are outside the current save format. Prior browser data stays
 in its original database.
 
+Walking saves the precise position when movement ends, focus is lost, and
+periodically during travel. Earlier integer coordinates load at cell centers.
+
 Each write checks the previous revision inside the Dexie transaction. The
 session publishes a candidate after that transaction succeeds. A stale tab
 receives a conflict and must reload the latest character. Save failures leave
@@ -27,8 +30,8 @@ saved battle stamina when available. On first load, an older save begins
 tracking weekly aging from the latest Saturday noon Pacific boundary.
 
 Town visits use the current LDtk layout. Opening an existing save in a town
-also refreshes its layout when the authored map changes. The player's tile
-is preserved when it is free and reachable from the town spawn. If the tile
+also refreshes its layout when the authored map changes. The player's position
+is preserved when the footprint fits and the cell is reachable from the town spawn. If the tile
 becomes blocked or cut off, the player resumes at the town spawn. Registered
 Moon Gates are stored by town and use their current positions.
 

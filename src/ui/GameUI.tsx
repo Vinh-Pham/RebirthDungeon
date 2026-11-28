@@ -12,8 +12,6 @@ import { ActionBar, type SkillSelection } from "./ActionBar";
 import { SkillsPanel } from "./SkillsPanel";
 import { InventoryPanel } from "./InventoryPanel";
 import { LootPanel } from "./LootPanel";
-import { WorldMinimap } from "../render/WorldMinimap";
-import type { MapView } from "../game/core/session";
 
 const screenClasses = "game-ui min-h-dvh bg-background";
 const welcomeClasses =
@@ -27,6 +25,8 @@ const settingsRow = "flex items-center justify-between gap-5 py-3.5";
 const panelClasses: Partial<Record<NonNullable<GameView["panel"]>, string>> = {
   character:
     "[--window-width:41rem] [--window-heading-gap:10px] px-5! py-4! max-[540px]:p-3! max-[540px]:[&>.window-dialog-body]:[scrollbar-width:thin]",
+  skills:
+    "[--window-width:40rem] [--window-gutter:8px] [--window-heading-gap:8px] px-3.5! py-3! [&>.window-dialog-body]:flex [&>.window-dialog-body]:flex-col [&>.window-dialog-body]:overflow-hidden",
   inventory: "[--window-width:44rem] [--window-heading-gap:16px] p-[clamp(16px,3vw,28px)]!",
   log: "flex flex-col [--window-width:48rem] [--window-heading-gap:12px] [&>.window-dialog-body]:flex [&>.window-dialog-body]:flex-col [&>.window-dialog-body]:overflow-hidden",
 };
@@ -36,41 +36,42 @@ export function GameUI({
   actions,
   logOpen,
   mapView,
-  minimapView,
+  debugMenu,
 }: {
   view: GameView;
   actions: GameActions;
   logOpen: boolean;
   mapView?: ReactNode;
-  minimapView?: MapView;
+  debugMenu?: ReactNode;
 }) {
   const windowPositions = useRef(new Map<string, Point>());
   const [deleteId, setDeleteId] = useState<string>();
   const [selectedSkill, selectSkill] = useState<SkillSelection>();
   const [logCategory, setLogCategory] = useState<LogTab>("all");
-  const [mapSurface, setMapSurface] = useState<HTMLElement | null>(null);
-  const skillsOpen = view.screen === "world" && view.panel === "skills";
+
+  const skillsOpen = view.screen === "world" && view.windows.some(({ id }) => id === "skills");
   useEffect(() => {
     if (!skillsOpen) selectSkill(undefined);
   }, [skillsOpen]);
   const skillEditor = skillsOpen ? { selected: selectedSkill, select: selectSkill } : undefined;
   const deleteTarget = view.characters.find((character) => character.id === deleteId);
   const action = (id: string) => actions.choose(id);
-  const options = view.details.options.map((option) => (
-    <Button
-      key={option.id}
-      variant="secondary"
-      className={
-        view.panel === "service"
-          ? "h-auto min-h-9 max-w-full justify-start py-1.5 text-left whitespace-normal wrap-anywhere"
-          : undefined
-      }
-      isDisabled={view.busy || option.disabled}
-      onPress={() => action(option.id)}
-    >
-      {option.label}
-    </Button>
-  ));
+  const optionsFor = (details: GameView["details"], service = false) =>
+    details.options.map((option) => (
+      <Button
+        key={option.id}
+        variant="secondary"
+        className={
+          service
+            ? "h-auto min-h-9 max-w-full justify-start py-1.5 text-left whitespace-normal wrap-anywhere"
+            : undefined
+        }
+        isDisabled={view.busy || option.disabled}
+        onPress={() => actions.choose(option.id, service ? "service" : undefined)}
+      >
+        {option.label}
+      </Button>
+    ));
   const error = view.error && (
     <div role="alert" className="error-banner bg-[#532d34] px-6 py-3 text-[#ffe1df]">
       {view.error}
@@ -96,11 +97,7 @@ export function GameUI({
               <Button isDisabled={view.busy} onPress={() => actions.navigate("characters")}>
                 Continue Your Journey
               </Button>
-              <Button
-                variant="secondary"
-                isDisabled={view.busy}
-                onPress={() => actions.navigate("creation")}
-              >
+              <Button variant="secondary" isDisabled={view.busy} onPress={() => actions.navigate("creation")}>
                 Create Character
               </Button>
             </div>
@@ -129,13 +126,8 @@ export function GameUI({
                     <strong>{character.name}</strong>
                     <p className={welcomeCopy}>{character.detail}</p>
                   </div>
-                  <Button onPress={() => actions.load(character.id)}>
-                    Enter
-                  </Button>
-                  <Button
-                    variant="danger-soft"
-                    onPress={() => setDeleteId(character.id)}
-                  >
+                  <Button onPress={() => actions.load(character.id)}>Enter</Button>
+                  <Button variant="danger-soft" onPress={() => setDeleteId(character.id)}>
                     Delete
                   </Button>
                 </div>
@@ -199,7 +191,7 @@ export function GameUI({
       </main>
     );
   const player = view.player;
-  const worldDialogueOpen = view.panel === "service";
+  const worldDialogueOpen = view.windows.some(({ id }) => id === "service");
   const logProps = {
     entries: view.log,
     category: logCategory,
@@ -214,129 +206,136 @@ export function GameUI({
       {!worldDialogueOpen && view.panel !== "inventory" && view.panel !== "loot" && view.panel !== "skills" && error}
       <div className="game-layout grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)]">
         <div
-          className={`world-column relative grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] ${minimapView ? "[--minimap-size:clamp(64px,20vw,min(200px,24dvh))]" : ""} ${worldDialogueOpen ? "[@media(max-width:800px)_and_(max-height:700px)]:[&>.action-bar]:hidden" : ""}`}
+          className={`world-column relative grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] [--minimap-size:clamp(64px,20vw,min(200px,24dvh))] ${worldDialogueOpen ? "[@media(max-width:800px)_and_(max-height:700px)]:[&>.action-bar]:hidden" : ""}`}
         >
           <section
-            ref={setMapSurface}
             className="map-surface relative col-start-1 row-span-2 row-start-1 min-h-0 overflow-hidden bg-[#152a2c]"
             aria-label="Dungeon map"
             aria-description={`${view.location}, ${view.locationDetail}`}
           >
             {mapView}
-            {minimapView && <WorldMinimap view={minimapView} location={view.location} />}
             {logOpen && !worldDialogueOpen && <GameLog {...logProps} onExpand={() => actions.panel("log")} />}
             {view.nearby && !worldDialogueOpen && (
-              <div className={`status-nearby pointer-events-none absolute right-3 bottom-3 z-1 border border-border bg-background/85 px-2 py-1 text-right text-[12px] wrap-anywhere ${logOpen ? "max-w-[calc(66%_-_12px)] max-[760px]:max-w-[calc(32%_-_12px)]" : "max-w-[calc(100%_-_24px)]"}`}>
+              <div
+                className={`status-nearby pointer-events-none absolute right-3 bottom-3 z-1 border border-border bg-background/85 px-2 py-1 text-right text-[12px] wrap-anywhere ${logOpen ? "max-w-[calc(66%_-_12px)] max-[760px]:max-w-[calc(32%_-_12px)]" : "max-w-[calc(100%_-_24px)]"}`}
+              >
                 <span className="text-muted">Nearby</span>
                 <p>{view.nearby}</p>
               </div>
             )}
-            {worldDialogueOpen && mapSurface && (
-              <WorldDialogue
-                mapSurface={mapSurface}
-                title={view.details.title}
-                text={view.details.body}
-                options={options}
-                error={error}
-                onClose={() => actions.panel()}
-              />
-            )}
           </section>
           <ActionBar view={view} actions={actions} editor={skillEditor} />
-          {skillEditor && (
-            <GameDialog
-              id="skills"
-              title="Skills"
-              onClose={() => actions.panel()}
-              positions={windowPositions.current}
-              className="skills-dialog pointer-events-auto flex max-h-[calc(100%_-_8px)] flex-col [--window-width:40rem] [--window-gutter:8px] [--window-heading-gap:8px] px-3.5! py-3! max-[540px]:px-2! max-[540px]:py-[7px]! [&>.window-dialog-body]:flex [&>.window-dialog-body]:flex-col [&>.window-dialog-body]:overflow-hidden"
-              nonModal
-            >
-              {error}
-              <SkillsPanel view={view} actions={actions} editor={skillEditor} />
-            </GameDialog>
-          )}
+          {view.windows
+            .toSorted((a, b) => a.id.localeCompare(b.id))
+            .map(({ id, details }) => {
+              const layer = view.windows.findIndex((window) => window.id === id);
+              const activate = () => {
+                if (view.panel !== id) actions.panel(id);
+              };
+              const close = () => actions.closePanel(id);
+              if (id === "service")
+                return (
+                  <WorldDialogue
+                    key={id}
+                    layer={layer}
+                    onActivate={activate}
+                    title={details.title}
+                    text={details.body}
+                    options={optionsFor(details, true)}
+                    error={error}
+                    onClose={close}
+                  />
+                );
+              return (
+                <GameDialog
+                  key={id}
+                  layer={layer}
+                  onActivate={activate}
+                  id={id}
+                  title={details.title || id}
+                  onClose={close}
+                  positions={windowPositions.current}
+                  className={`${id}-dialog ${panelClasses[id] ?? ""}`}
+                >
+                  {id === "debug" ? (
+                    debugMenu
+                  ) : id === "skills" && skillEditor ? (
+                    <>
+                      <SkillsPanel view={view} actions={actions} editor={skillEditor} />
+                      {error}
+                    </>
+                  ) : id === "character" && player && view.characterSheet ? (
+                    <CharacterPanel player={player} sheet={view.characterSheet} />
+                  ) : id === "inventory" ? (
+                    <>
+                      {error}
+                      <InventoryPanel view={{ ...view, details }} actions={actions} />
+                    </>
+                  ) : id === "loot" ? (
+                    <>
+                      {error}
+                      <LootPanel items={view.loot} busy={view.busy} takeLoot={actions.takeLoot} />
+                    </>
+                  ) : id === "log" ? (
+                    <GameLog {...logProps} />
+                  ) : (
+                    <p className={panelCopy}>{details.body}</p>
+                  )}
+                  {id === "settings" && (
+                    <>
+                      <h3 className="text-[14px] text-[#b8cd98]">Keyboard Bindings</h3>
+                      <p className={panelCopy}>1–0 activate skill slots. F1–F4 use tonic quick slots.</p>
+                      {Object.entries(view.settings.bindings).map(([command, key]) => (
+                        <label className={settingsRow} key={command}>
+                          {command}
+                          <input
+                            className="binding-input w-[110px] border border-[#49615d] bg-[#11272b] p-2 text-center text-[#d6ddd0]"
+                            aria-label={"Key for " + command}
+                            value={key}
+                            readOnly
+                            onKeyDown={(event) => {
+                              if (event.key === "Tab" || event.key === "Escape") return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              actions.updateSettings({
+                                bindings: {
+                                  ...view.settings.bindings,
+                                  [command]: event.key,
+                                },
+                              });
+                            }}
+                          />
+                        </label>
+                      ))}
+                      <label className={settingsRow}>
+                        Reduced Motion
+                        <input
+                          type="checkbox"
+                          checked={view.settings.reducedMotion}
+                          onChange={(e) =>
+                            actions.updateSettings({
+                              reducedMotion: e.target.checked,
+                            })
+                          }
+                        />
+                      </label>
+                      <Button
+                        className="mt-4"
+                        variant="secondary"
+                        isDisabled={view.busy}
+                        onPress={() => actions.navigate("title")}
+                      >
+                        Save &amp; Exit
+                      </Button>
+                    </>
+                  )}
+                  {details.options.length > 0 && <div className={dialogActions}>{optionsFor(details)}</div>}
+                </GameDialog>
+              );
+            })}
         </div>
       </div>
       <GameMenu view={view} actions={actions} />
-      {view.panel && view.panel !== "skills" && !worldDialogueOpen && (
-        <GameDialog
-          key={view.panel}
-          id={view.panel}
-          title={view.details.title || view.panel}
-          onClose={() => actions.panel()}
-          positions={windowPositions.current}
-          className={`${view.panel}-dialog ${panelClasses[view.panel] ?? ""}`}
-          escapeHandledByGame={view.panel !== "character" && view.panel !== "log"}
-        >
-          {view.panel === "character" && player && view.characterSheet ? (
-            <CharacterPanel player={player} sheet={view.characterSheet} />
-          ) : view.panel === "inventory" ? (
-            <>
-              {error}
-              <InventoryPanel view={view} actions={actions} />
-            </>
-          ) : view.panel === "loot" ? (
-            <>
-              {error}
-              <LootPanel items={view.loot} busy={view.busy} takeLoot={actions.takeLoot} />
-            </>
-          ) : view.panel === "log" ? (
-            <GameLog {...logProps} />
-          ) : (
-            <p className={panelCopy}>{view.details.body}</p>
-          )}
-          {view.panel === "settings" && (
-            <>
-              <h3 className="text-[14px] text-[#b8cd98]">Keyboard Bindings</h3>
-              <p className={panelCopy}>1–0 activate skill slots. F1–F4 use tonic quick slots.</p>
-              {Object.entries(view.settings.bindings).map(([command, key]) => (
-                <label className={settingsRow} key={command}>
-                  {command}
-                  <input
-                    className="binding-input w-[110px] border border-[#49615d] bg-[#11272b] p-2 text-center text-[#d6ddd0]"
-                    aria-label={"Key for " + command}
-                    value={key}
-                    readOnly
-                    onKeyDown={(event) => {
-                      if (event.key === "Tab" || event.key === "Escape") return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      actions.updateSettings({
-                        bindings: {
-                          ...view.settings.bindings,
-                          [command]: event.key,
-                        },
-                      });
-                    }}
-                  />
-                </label>
-              ))}
-              <label className={settingsRow}>
-                Reduced Motion
-                <input
-                  type="checkbox"
-                  checked={view.settings.reducedMotion}
-                  onChange={(e) =>
-                    actions.updateSettings({
-                      reducedMotion: e.target.checked,
-                    })
-                  }
-                />
-              </label>
-              <Button
-                className="mt-4"
-                variant="secondary"
-                isDisabled={view.busy}
-                onPress={() => actions.navigate("title")}
-              >
-                Save &amp; Exit
-              </Button>
-            </>
-          )}
-          {options.length > 0 && <div className={dialogActions}>{options}</div>}
-        </GameDialog>
-      )}
     </main>
   );
 }

@@ -10,6 +10,7 @@
 
 :root {
   --accent: #a8ca75;
+  --combat-skill-background: #a3512a;
 }
 
 @layer base {
@@ -55,17 +56,11 @@
     border-radius: 0;
   }
 
-  .combat-marker meter::-webkit-meter-bar {
-    background: #344a5a;
-    border: 0;
-    border-radius: 0;
-  }
-
-  :is(.vital-bar, .combat-marker) meter::-webkit-meter-optimum-value {
+  .vital-bar meter::-webkit-meter-optimum-value {
     background: var(--meter-fill);
   }
 
-  :is(.vital-bar, .combat-marker) meter::-moz-meter-bar {
+  .vital-bar meter::-moz-meter-bar {
     background: var(--meter-fill);
   }
 }

@@ -12,7 +12,8 @@ export type Panel =
   | "gates"
   | "settings"
   | "service"
-  | "loot";
+  | "loot"
+  | "debug";
 export type CombatCommand = "attack" | "defend" | "smash" | "counterattack" | "windmill" | "tonic";
 export const skillSlotKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
 export type SkillCategory = "combat" | "magic" | "life";
@@ -43,6 +44,8 @@ export interface InventoryItem {
   id: string;
   name: string;
   description?: string;
+  itemStats?: string[];
+  compatibleSlots?: EquipmentSlot[];
   x: number;
   y: number;
   width: number;
@@ -103,9 +106,6 @@ export interface GameView {
       id: string;
       mapEnemyId?: string;
       name: string;
-      hp: number;
-      maxHp: number;
-      intent: string;
       position: Point;
     }[];
   };
@@ -113,6 +113,7 @@ export interface GameView {
   skillCooldowns: Partial<Record<Exclude<CombatCommand, "tonic">, number>>;
   availableSkills: Exclude<CombatCommand, "tonic">[];
   panel?: Panel;
+  windows: { id: Panel; details: GameView["details"] }[];
   characterSheet?: CharacterSheet;
   details: { title: string; body: string; options: ActionOption[] };
   loot: { id: string; name: string; count: number; icon?: string }[];
@@ -148,15 +149,19 @@ export interface GameActions {
   load: (id: string) => void;
   deleteCharacter: (id: string) => void;
   panel: (panel?: Panel) => void;
+  closePanel: (panel: Panel) => void;
   combat: (command: CombatCommand) => void;
+  cancelLoadedSkill: () => void;
   useQuickSlot: (index: number) => boolean;
   assignSkillSlot: (index: number, skillId: string | null) => void;
   moveSkillSlot: (from: number, to: number) => void;
   useSkillSlot: (index: number) => boolean;
   target: (id: string) => void;
+  clickAttack: (id?: string) => void;
   attackEnemy: (id: string) => void;
-  choose: (id: string) => void;
+  choose: (id: string, source?: Panel) => void;
   takeLoot: (ids?: readonly string[]) => void;
+  equipToSlot: (id: string, slot: EquipmentSlot) => void;
   moveItem: (id: string, x: number, y: number) => void;
   interact: () => void;
   updateSettings: (values: Partial<GameView["settings"]>) => void;

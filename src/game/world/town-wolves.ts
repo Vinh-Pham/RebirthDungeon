@@ -1,6 +1,6 @@
 import Alea from "alea";
 import { wolves } from "../content/enemies";
-import { GRASS, occupied, type Point, type WorldMap } from "./world";
+import { GRASS, overlapsCell, occupied, type Point, type WorldMap } from "./world";
 
 export const wolfRespawnMs = 120_000;
 export const wolfRoamSeconds = 2;
@@ -18,7 +18,7 @@ export function spawnTownWolves(map: WorldMap, player: Point, respawns: Record<s
   let enemies = map.enemies;
   for (const spawn of map.wolfSpawns ?? []) {
     if ((respawns[spawn.id] ?? 0) > now || enemies.some((enemy) => enemy.id === spawn.id)) continue;
-    if (distance(spawn, player) === 0 || occupied({ ...map, enemies }, spawn)) continue;
+    if (overlapsCell(player, spawn) || occupied({ ...map, enemies }, spawn)) continue;
     const { id, kind, x, y } = spawn;
     enemies = [...enemies, { id, x, y, name: wolves[kind].name, sprite: kind, speed: 1 }];
   }
@@ -39,7 +39,7 @@ export function roamTownWolves(map: WorldMap, player: Point, seed: number) {
       const next = { x: enemy.x + step.x, y: enemy.y + step.y };
       if (
         distance(next, spawn) <= roamRadius &&
-        distance(next, player) > 0 &&
+        !overlapsCell(player, next) &&
         !occupied({ ...map, enemies }, next) &&
         map.tiles[next.y * map.width + next.x] === GRASS
       ) {

@@ -92,7 +92,9 @@ it.each([
       { id: 1, message: "You descend into the Threshold.", category: "general" },
     ]);
     expect((await saves.load(id))!.revision).toBe(original.revision + (scenario.version === undefined ? 1 : 0));
-    session.step(-step[0], -step[1]);
+    session.holdDirection("walk", -step[0], -step[1]);
+    session.tick(0.1);
+    session.releaseDirection("walk");
     await idle();
     for (let i = 0; i < 120 && session.store.getState().view.encounter; i++) {
       session.actions.combat("attack");

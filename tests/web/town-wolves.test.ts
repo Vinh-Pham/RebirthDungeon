@@ -69,9 +69,17 @@ it("populates a legacy town, roams on grass, and retains an independent wolf res
     await saves.save({ id: record.id, name: record.name, snapshot: roaming }, record.revision);
     session = new GameSession(saves, () => now);
     await session.initialize();
-    session.step(1, 0);
+    session.holdDirection("walk", 1, 0);
+    session.tick(0.1);
+    session.releaseDirection("walk");
     await idle();
-    expect(session.store.getState().view.encounter?.enemies[0].maxHp).toBe(90);
+    expect((await state()).battle?.enemies[0].stats.health).toBe(90);
+    expect(session.store.getState().view.encounter?.enemies[0]).toEqual({
+      id: "0",
+      mapEnemyId: wolf.id,
+      name: "Gray Wolf",
+      position: { x: wolf.x, y: wolf.y },
+    });
     for (let i = 0; i < 300 && session.store.getState().view.encounter; i++) {
       session.actions.combat("attack");
       await idle();
@@ -111,13 +119,30 @@ it("populates a legacy town, roams on grass, and retains an independent wolf res
       session.tick(0.11);
       await idle();
     }
-    const encounterHp = session.store.getState().view.encounter?.enemies[0]?.hp;
+    const fightPosition = session.store.getState().mapView!.position;
+    // Retrace the last approach away from the wolf, then click back into melee range.
+    const dx = Math.sign(fightPosition.x - white.x);
+    const dy = Math.sign(fightPosition.y - white.y);
+    session.holdDirection("retreat", dx, dy);
+    session.tick(0.02);
+    session.releaseDirection("retreat");
+    await idle();
+    expect(session.store.getState().mapView!.position).not.toEqual(fightPosition);
+    expect((await state()).battle).toBeDefined();
+    session.travelTo(fightPosition);
+    for (let i = 0; i < 5; i++) {
+      session.tick(0.05);
+      await idle();
+    }
+    expect(session.store.getState().mapView!.position).toEqual(fightPosition);
+    const encounterHp = (await state()).battle?.enemies[0].health;
     expect(encounterHp).toBeDefined();
     expect(encounterHp!).toBeLessThan(160);
     expect((await state()).wolfOpponent).toBe(white.id);
     session = new GameSession(saves, () => now);
     await session.initialize();
-    expect(session.store.getState().view.encounter?.enemies).toMatchObject([{ name: "White Wolf", hp: encounterHp }]);
+    expect(session.store.getState().view.encounter?.enemies).toMatchObject([{ name: "White Wolf" }]);
+    expect((await state()).battle?.enemies[0].health).toBe(encounterHp);
   } finally {
     await db.delete();
   }

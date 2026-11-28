@@ -1,9 +1,9 @@
 import { Application, useApplication } from "@pixi/react";
-import { Assets, Container, Sprite, Spritesheet, Texture } from "pixi.js";
+import { AnimatedSprite, Assets, Container, Sprite, Spritesheet, Texture } from "pixi.js";
 import { CompositeTilemap } from "@pixi/tilemap";
 import { Viewport } from "pixi-viewport";
 import { gsap } from "gsap";
-import { eyes, hairs, outfits, skins } from "../game/content/appearance";
+import { mountPlayerFigure } from "./PlayerFigure";
 import type { CharacterForm, GameView } from "../app/contracts";
 import { dungeonEnemies, isWolfKind } from "../game/content/enemies";
 import { townNpcSprite } from "../game/content/town-npcs";
@@ -17,6 +17,7 @@ import {
   type TownResident,
 } from "../game/world/world";
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { LoadedSkillBubble } from "./LoadedSkillBubble";
 import { CombatMarkers } from "./CombatMarkers";
 
 export interface MapPoint {
@@ -39,6 +40,8 @@ export interface WorldCanvasProps {
   map: RenderMap;
   townResidents: readonly TownResident[];
   player: MapPoint;
+  swordSwing?: MapPoint;
+  loadedSkill?: GameView["loadedSkill"];
   appearance?: CharacterForm;
   visible?: ReadonlySet<string>;
   explored?: Iterable<string>;
@@ -49,6 +52,7 @@ export interface WorldCanvasProps {
   onTravel: (point: MapPoint) => void;
   onTarget: (id: string) => void;
   onAttackEnemy: (id: string) => void;
+  onCancelLoadedSkill: () => void;
 }
 const CELL = 24;
 const startingZoom = 1.125;
@@ -92,6 +96,7 @@ function Scene({
   townResidents,
   player,
   appearance,
+  swordSwing,
   visible,
   explored,
   lighting,
@@ -111,6 +116,7 @@ function Scene({
 }) {
   const { app, isInitialised } = useApplication();
   const continuous = map.generator === DUNGEON_FLOOR_GENERATOR;
+  const lastSwing = useRef(swordSwing);
   const camera = useRef<Viewport | null>(null);
   const terrain = useRef<Container | null>(null);
   const residentLayer = useRef<Container | null>(null);
@@ -209,7 +215,7 @@ function Scene({
         attackEnemy(enemyId);
         return;
       }
-      if (!input.current.encounter) travel(point);
+      travel({ x: event.world.x / CELL - 0.5, y: event.world.y / CELL - 0.5 });
     });
     const resize = () => {
       const center = viewport.center;
@@ -426,36 +432,45 @@ function Scene({
   }, [app, isInitialised, map.width, map.height, continuous, townResidents, sheet, reducedMotion]);
   useEffect(() => {
     const figure = actor.current;
-    if (!figure) return;
-    figure.removeChildren().forEach((child) => child.destroy());
-    const art = (id: string, tint?: string) => {
-      const texture = sheet?.textures[id];
-      if (!texture) return;
-      const sprite = new Sprite(texture);
-      sprite.position.set(4, 0);
-      sprite.width = 16;
-      sprite.height = 24;
-      if (tint) sprite.tint = tint;
-      figure.addChild(sprite);
-    };
-    const body = `body_${appearance?.body ?? 1}_${appearance?.face ?? 0}_${appearance?.eyes ?? 0}`;
-    art(`${body}_base`);
-    art(`${body}_outfit`, outfits[appearance?.race ?? 0]);
-    art(`${body}_skin`, skins[appearance?.skin ?? 1]);
-    art(`${body}_eyes`, eyes[appearance?.eyeColor ?? 0]);
-    art(`hair_mask_${appearance?.hair ?? 0}`, hairs[appearance?.hairColor ?? 0]);
-  }, [actor, sheet, appearance, map.width, map.height]);
+    if (!figure || !sheet || !isInitialised) return;
+    // Checkpoints clone the profile. Keep the stride phase when its appearance values are unchanged.
+    return mountPlayerFigure(figure, sheet, app.ticker, appearance, Boolean(reducedMotion), CELL);
+  }, [actor, app, sheet, appearance?.body, appearance?.face, appearance?.eyes, appearance?.eyeColor,
+    appearance?.race, appearance?.skin, appearance?.hair, appearance?.hairColor,
+    map.id, map.width, map.height, continuous, reducedMotion, isInitialised]);
   useEffect(() => {
     if (!actor.current) return;
-    const duration = reducedMotion || matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 0.12;
-    gsap.to(actor.current.position, {
-      x: player.x * CELL,
-      y: player.y * CELL,
-      duration,
-      overwrite: true,
-    });
+    actor.current.position.set(player.x * CELL, player.y * CELL);
     if (!continuous) camera.current?.moveCenter(player.x * CELL + CELL / 2, player.y * CELL + CELL / 2);
-  }, [actor, player.x, player.y, reducedMotion, continuous]);
+  }, [actor, player.x, player.y, continuous]);
+  useEffect(() => {
+    const figure = actor.current;
+    if (!figure || !sheet || !swordSwing || lastSwing.current === swordSwing) return;
+    lastSwing.current = swordSwing;
+    if (reducedMotion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const frames = [100, 55, 55, 55, 55].map((time, index) => ({
+      texture: sheet.textures[`normal_sword_swing_${index + 1}`],
+      time,
+    }));
+    const blade = new AnimatedSprite(frames);
+    blade.pivot.set(8, 16);
+    blade.position.set(CELL / 2, CELL / 2);
+    blade.rotation = Math.atan2(swordSwing.y, swordSwing.x);
+    blade.loop = false;
+    figure.addChild(blade);
+    blade.onComplete = () => blade.destroy();
+    blade.play();
+    // Offset the pose from its feet while the movement controller owns the actor's world position.
+    const thrust = gsap.timeline()
+      .to(figure.pivot, { x: Math.cos(blade.rotation), y: Math.sin(blade.rotation), duration: 0.1 })
+      .to(figure.pivot, { x: -3 * Math.cos(blade.rotation), y: -3 * Math.sin(blade.rotation), duration: 0.07 })
+      .to(figure.pivot, { x: 0, y: 0, duration: 0.15 });
+    return () => {
+      thrust.kill();
+      if (!figure.destroyed) figure.pivot.set(0);
+      if (!blade.destroyed) blade.destroy();
+    };
+  }, [actor, swordSwing, sheet, reducedMotion, isInitialised]);
   useEffect(() => {
     const figure = actor.current;
     if (!figure || !combatCue) return;
@@ -486,7 +501,7 @@ export function WorldCanvas(props: WorldCanvasProps) {
       ref={setElement}
       className="world-canvas relative"
       role="group"
-      aria-label="World view. Use arrow keys to move or select a destination."
+      aria-label="World view. Hold movement keys to walk or select a destination."
       style={{
         width: "100%",
         height: "100%",
@@ -513,6 +528,15 @@ export function WorldCanvas(props: WorldCanvasProps) {
           viewport={viewport}
           tileSize={CELL}
           onAttackEnemy={props.onAttackEnemy}
+        />
+      )}
+      {viewport && props.loadedSkill && (
+        <LoadedSkillBubble
+          viewport={viewport}
+          actor={actor}
+          tileSize={CELL}
+          skill={props.loadedSkill}
+          onCancel={props.onCancelLoadedSkill}
         />
       )}
     </div>

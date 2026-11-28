@@ -146,6 +146,21 @@ agent-browser screenshot "$out/short-desktop.png"
 agent-browser set viewport 1600 900
 assert_world_fits
 
+# Each panel shortcut closes its window, including a window behind another.
+for binding in 'c character' 'i inventory' 'k skills' 'q journal' 'g gates'; do
+  read -r key panel <<< "$binding"
+  agent-browser press "$key"
+  agent-browser wait "[data-wm-window=$panel]"
+  agent-browser press "$key"
+  agent-browser wait --fn "!document.querySelector('[data-wm-window=$panel]')"
+done
+agent-browser press c
+agent-browser press i
+agent-browser press c
+agent-browser wait --fn '!document.querySelector(".character-dialog") && document.querySelector(".inventory-dialog") !== null'
+agent-browser press i
+agent-browser wait --fn '!document.querySelector("[role=dialog]")'
+
 # Skill assignments start empty, support both drag and keyboard, and swap in place.
 agent-browser wait --fn '(() => {
   const slots = [...document.querySelectorAll(".action-bar [data-skill-slot]")];
@@ -169,6 +184,29 @@ agent-browser wait --fn 'document.querySelector(".action-bar [data-skill-slot=\"
 agent-browser find role button click --name 'Close [Esc]'
 agent-browser wait --fn '!document.querySelector("[role=dialog]")'
 
+# The shield thought bubble uses the loaded slot's icon and background color.
+agent-browser press 1
+agent-browser wait --fn '(() => {
+  const bubble = document.querySelector(".world-canvas img[alt=\"Defend loaded\"]");
+  const slot = document.querySelector(".action-bar [data-skill-slot=\"1\"] img");
+  return bubble?.naturalWidth > 0 && bubble.src === slot?.src && bubble.getBoundingClientRect().width > 0 &&
+    getComputedStyle(bubble.closest("button")).backgroundColor === getComputedStyle(slot.closest("button")).backgroundColor;
+})()'
+agent-browser press 1
+agent-browser wait '.world-canvas img[alt="Defend loaded"]'
+agent-browser press 0
+agent-browser wait '.world-canvas img[alt="Defend loaded"]'
+agent-browser find role button click --name 'Cancel Defend' --exact
+agent-browser wait --fn '!document.querySelector(".world-canvas button[aria-keyshortcuts=Escape]")'
+agent-browser press 1
+agent-browser wait '.world-canvas button[aria-keyshortcuts=Escape]'
+agent-browser press Escape
+agent-browser wait --fn '!document.querySelector(".world-canvas button[aria-keyshortcuts=Escape], [role=dialog]")'
+agent-browser press Escape
+agent-browser wait '.settings-dialog'
+agent-browser press Escape
+agent-browser wait --fn '!document.querySelector("[role=dialog]")'
+
 agent-browser press i
 agent-browser wait '[role=grid]'
 agent-browser eval 'window.inventoryStartX = document.querySelector("[data-wm-window=inventory]").getBoundingClientRect().x'
@@ -185,21 +223,27 @@ agent-browser wait --fn 'document.querySelector("[data-wm-window=inventory]").ge
 agent-browser wait --fn '(() => {
   const cells = [...document.querySelectorAll(".inventory-cell")];
   const first = cells[0]?.getBoundingClientRect();
-  const gold = cells[0]?.querySelector("img");
+  const goldStack = document.querySelector("[data-bag-item=stack-gold-0]");
+  const gold = goldStack?.querySelector("img");
   const slots = [...document.querySelectorAll(".tonic-slot")];
   const equipment = [...document.querySelectorAll(".equipment-slot dt")];
   const headgear = equipment[1]?.getBoundingClientRect();
   const shoes = equipment[6]?.getBoundingClientRect();
   return first?.width > 0 && gold?.naturalWidth > 0 &&
-    cells[0].querySelector(".inventory-quantity")?.textContent === "× 24" &&
+    goldStack.querySelector(".inventory-quantity")?.textContent === "× 24" &&
     cells.every(cell => {
       const { width, height } = cell.getBoundingClientRect();
       return Math.abs(width - first.width) < 0.1 && Math.abs(width - height) < 0.1;
     }) &&
-    equipment.map(slot => slot.textContent).join(",") === "Acc 1,Headgear,Acc 2,Main Hand,Armor,Offhand,Shoes" &&
+    equipment.map(slot => slot.textContent).join(",") === "Acc 1,Headgear,Acc 2,Main Hand,Armor,Offhand,Shoes,Gloves" &&
     Math.abs(shoes.x - headgear.x) < 0.1 && shoes.y > equipment[5].getBoundingClientRect().y &&
     slots.length === 4 && slots.every(slot => slot.offsetTop === slots[0].offsetTop);
 })()'
+gold_cell='.inventory-cell[aria-rowindex="1"][aria-colindex="1"][aria-label*="Gold"]'
+agent-browser hover "$gold_cell"
+agent-browser wait --fn 'document.querySelector("[role=tooltip]")?.textContent.includes("Quantity 24 / 1000")'
+agent-browser drag "$gold_cell" '[data-equipment-slot=main_hand]'
+agent-browser wait "$gold_cell"
 agent-browser find role button click --name 'F1 · Assign Tonic'
 agent-browser wait --fn 'document.querySelector(".tonic-slot")?.getAttribute("aria-pressed") === "true"'
 agent-browser find role gridcell click --name 'Row 1, column 1, Gold'

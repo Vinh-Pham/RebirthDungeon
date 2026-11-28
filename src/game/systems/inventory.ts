@@ -32,7 +32,7 @@ export interface Inventory {
   items: InventoryItem[];
 }
 export interface EquipOptions {
-  targetSlot?: "main_hand" | "off_hand";
+  targetSlot?: EquipmentSlot;
   canOffHand?: boolean;
   twoHanded?: boolean;
   isOneHandedSword?: (item: InventoryItem) => boolean;
@@ -81,6 +81,16 @@ export function canPlace(
       other.y + other.height <= y,
   );
 }
+function placeInBag(item: InventoryItem, x: number, y: number) {
+  if (item.equipped) {
+    item.equipped = false;
+    delete item.accessorySlot;
+    delete item.handSlot;
+  }
+  item.x = x;
+  item.y = y;
+}
+
 export function moveItem(
   inventory: Inventory,
   id: string,
@@ -88,9 +98,8 @@ export function moveItem(
   y: number,
 ) {
   const item = inventory.items.find((value) => value.id === id);
-  if (!item || item.equipped || !canPlace(inventory, item, x, y)) return false;
-  item.x = x;
-  item.y = y;
+  if (!item || !canPlace(inventory, item, x, y)) return false;
+  placeInBag(item, x, y);
   return true;
 }
 export function addItem(inventory: Inventory, item: InventoryItem) {
@@ -126,9 +135,18 @@ function findPlacement(
   return null;
 }
 
+export function compatibleSlots(item: InventoryItem, canOffHand: boolean): EquipmentSlot[] {
+  if (item.slot === "accessory") return ["accessory_1", "accessory_2"];
+  if (item.slot === "main_hand") return canOffHand ? ["main_hand", "off_hand"] : ["main_hand"];
+  const slot = equipmentSlot(item);
+  return slot ? [slot] : [];
+}
+
 export function equipItem(inventory: Inventory, id: string, options?: EquipOptions) {
   const item = inventory.items.find((value) => value.id === id);
   if (!item) return false;
+  const target = options?.targetSlot;
+  if (target && !compatibleSlots(item, !!options?.canOffHand).includes(target)) return false;
   const wornAt = (slot: EquipmentSlot) =>
     inventory.items.find((value) => value.equipped && equipmentSlot(value) === slot);
   const accessorySlot =
@@ -138,13 +156,12 @@ export function equipItem(inventory: Inventory, id: string, options?: EquipOptio
         : "accessory_1"
       : undefined;
   let slot: EquipmentSlot | undefined;
-  if (accessorySlot) {
+  if (target) {
+    slot = target;
+  } else if (accessorySlot) {
     slot = accessorySlot;
   } else if (item.slot === "main_hand") {
-    if (options?.targetSlot === "off_hand" && options.canOffHand) {
-      slot = "off_hand";
-    } else if (
-      !options?.targetSlot &&
+    if (
       options?.canOffHand &&
       !options.twoHanded &&
       wornAt("main_hand") &&
@@ -195,15 +212,11 @@ export function equipItem(inventory: Inventory, id: string, options?: EquipOptio
 
   for (const displaced of toRemove) {
     const point = placements.get(displaced.id)!;
-    displaced.equipped = false;
-    delete displaced.accessorySlot;
-    delete displaced.handSlot;
-    displaced.x = point.x;
-    displaced.y = point.y;
+    placeInBag(displaced, point.x, point.y);
   }
   delete item.accessorySlot;
   delete item.handSlot;
-  if (accessorySlot) item.accessorySlot = accessorySlot;
+  if (slot === "accessory_1" || slot === "accessory_2") item.accessorySlot = slot;
   if (item.slot === "main_hand" && (slot === "main_hand" || slot === "off_hand")) item.handSlot = slot;
   item.equipped = true;
   return true;

@@ -65,6 +65,8 @@ export function GameLog({
               Options
             </Button>
             <Popover.Content
+              isNonModal
+              shouldCloseOnInteractOutside={() => false}
               placement="top end"
               className="log-options z-60 font-[Departure,monospace] text-foreground"
             >
