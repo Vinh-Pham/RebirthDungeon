@@ -62,6 +62,7 @@ export const InputActionSchema = z.enum([
   "moveRight",
   "interact",
   "toggleInventory",
+  "toggleCharacter",
   "pause",
   "toggleInspector",
 ]);
@@ -134,8 +135,50 @@ export const KeybindingsSchema = z.object({
   moveRight: KeybindingCodesSchema,
   interact: KeybindingCodesSchema,
   toggleInventory: KeybindingCodesSchema,
+  toggleCharacter: KeybindingCodesSchema,
   pause: KeybindingCodesSchema,
   toggleInspector: KeybindingCodesSchema,
+});
+
+export const ItemStatBonusesSchema = z.object({
+  minDamage: z.number().nonnegative().optional(),
+  maxDamage: z.number().nonnegative().optional(),
+  magicAttack: z.number().nonnegative().optional(),
+  critical: z.number().nonnegative().optional(),
+  balance: z.number().nonnegative().optional(),
+  injuryMin: z.number().nonnegative().optional(),
+  injuryMax: z.number().nonnegative().optional(),
+  armorPierce: z.number().nonnegative().optional(),
+  defense: z.number().nonnegative().optional(),
+  protection: z.number().nonnegative().optional(),
+  magicDefense: z.number().nonnegative().optional(),
+  magicProtection: z.number().nonnegative().optional(),
+  str: z.number().optional(),
+  int: z.number().optional(),
+  dex: z.number().optional(),
+  will: z.number().optional(),
+  luck: z.number().optional(),
+});
+
+export const CharacterBaseStatsSchema = z.object({
+  level: z.number().int().min(1).max(200),
+  xp: z.number().int().nonnegative(),
+  ap: z.number().int().nonnegative(),
+  hp: z.number().nonnegative(),
+  maxHp: z.number().positive(),
+  mp: z.number().nonnegative(),
+  maxMp: z.number().positive(),
+  stamina: z.number().nonnegative(),
+  maxStamina: z.number().positive(),
+  str: z.number().nonnegative(),
+  int: z.number().nonnegative(),
+  dex: z.number().nonnegative(),
+  will: z.number().nonnegative(),
+  luck: z.number().nonnegative(),
+  baseDefense: z.number().nonnegative(),
+  baseProtection: z.number().nonnegative(),
+  baseMagicDefense: z.number().nonnegative(),
+  baseMagicProtection: z.number().nonnegative(),
 });
 
 export const EquipmentSlotIdSchema = z.enum([
@@ -171,6 +214,7 @@ export const InventoryItemDefSchema = z.object({
   rarity: ItemRaritySchema,
   maxStack: z.number().int().positive(),
   iconPath: z.string().min(1).optional(),
+  statBonuses: ItemStatBonusesSchema.optional(),
 });
 
 export const InventoryStackSchema = z.object({
@@ -211,6 +255,8 @@ export type InventoryItemDef = z.infer<typeof InventoryItemDefSchema>;
 export type InventoryStack = z.infer<typeof InventoryStackSchema>;
 export type InventoryConfig = z.infer<typeof InventoryConfigSchema>;
 export type LootConfig = z.infer<typeof LootConfigSchema>;
+export type ItemStatBonuses = z.infer<typeof ItemStatBonusesSchema>;
+export type CharacterBaseStats = z.infer<typeof CharacterBaseStatsSchema>;
 
 /**
  * Validated static RPG and dungeon configuration parsed once at startup via Zod v4.
@@ -267,9 +313,36 @@ export const DEFAULT_KEYBINDINGS: Keybindings = KeybindingsSchema.parse({
   moveRight: ["KeyD", "ArrowRight"],
   interact: ["KeyE"],
   toggleInventory: ["KeyI"],
+  toggleCharacter: ["KeyC"],
   pause: ["Escape"],
   toggleInspector: ["F1"],
 });
+
+export const INITIAL_CHARACTER_STATS: CharacterBaseStats =
+  CharacterBaseStatsSchema.parse({
+    level: 1,
+    xp: 0,
+    ap: 5,
+    hp: 100,
+    maxHp: 100,
+    mp: 60,
+    maxMp: 60,
+    stamina: 100,
+    maxStamina: 100,
+    str: 25,
+    int: 20,
+    dex: 25,
+    will: 22,
+    luck: 18,
+    baseDefense: 2,
+    baseProtection: 1,
+    baseMagicDefense: 1,
+    baseMagicProtection: 1,
+  });
+
+export const SPIDER_REWARD_XP = 120;
+export const SPIDER_DEFENSE = 2;
+export const SPIDER_PROTECTION = 3;
 
 export const INVENTORY_CONFIG: InventoryConfig = InventoryConfigSchema.parse({
   cols: 5,
@@ -305,6 +378,16 @@ export const ITEM_CATALOG: Record<string, InventoryItemDef> = z
       category: "primaryWeapon",
       rarity: "uncommon",
       maxStack: 1,
+      statBonuses: {
+        minDamage: 12,
+        maxDamage: 24,
+        critical: 12,
+        balance: 35,
+        injuryMin: 5,
+        injuryMax: 12,
+        armorPierce: 2,
+        defense: 1,
+      },
     },
   });
 

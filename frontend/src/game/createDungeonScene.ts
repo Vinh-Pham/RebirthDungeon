@@ -19,6 +19,11 @@ import { Scene } from "@babylonjs/core/scene";
 
 import { CursorService } from "../../bindings/changeme";
 import {
+  computeDerivedCharacterStats,
+  computeIncomingPhysicalDamage,
+  rollPlayerMeleeDamage,
+} from "@/game/characterStats";
+import {
   createDungeonLootManager,
   type WorldLootPickup,
 } from "@/game/createDungeonLoot";
@@ -45,6 +50,9 @@ import {
   GIANT_SPIDER_CONFIG,
   MELEE_CONFIG,
   PLAYER_CONFIG,
+  SPIDER_DEFENSE,
+  SPIDER_PROTECTION,
+  SPIDER_REWARD_XP,
 } from "@/game/schemas";
 import {
   openBabylonInspector,
@@ -67,6 +75,8 @@ export interface DungeonSceneController {
   resume: () => void;
   setInventoryOpen: (open: boolean) => void;
   toggleInventory: () => void;
+  setCharacterOpen: (open: boolean) => void;
+  toggleCharacter: () => void;
   toggleInspector: () => Promise<void>;
   resetRun: () => void;
 }
@@ -594,9 +604,17 @@ export function createDungeonScene(
       },
       onPlayerHit: (knockbackDir, damage) => {
         const blocked = isPlayerDefending(playerEntity);
-        const effectiveDamage = blocked
-          ? Math.max(1, Math.round(damage * DEFEND_CONFIG.damageMultiplier))
-          : damage;
+        const store = useGameStore.getState();
+        const derived = computeDerivedCharacterStats(
+          store.characterBase,
+          store.equipmentSlots,
+        );
+        const effectiveDamage = computeIncomingPhysicalDamage(
+          damage,
+          derived,
+          blocked,
+          DEFEND_CONFIG.damageMultiplier,
+        );
         const knockbackScale = blocked ? DEFEND_CONFIG.knockbackMultiplier : 1;
 
         knockbackVelocity.set(
@@ -615,14 +633,13 @@ export function createDungeonScene(
           hitShakeTimer = HIT_SHAKE_DURATION * 0.55;
           blockFlashIntensity = 1.0;
           triggerPlayerBlockImpact(playerEntity);
-          useGameStore
-            .getState()
-            .recordPlayerBlockedHit(effectiveDamage, damage);
+          store.consumeStamina(8);
+          store.recordPlayerBlockedHit(effectiveDamage, damage);
         } else {
           hitShakeTimer = HIT_SHAKE_DURATION;
           hitFlashIntensity = 1.0;
           triggerPlayerStagger(playerEntity);
-          useGameStore.getState().recordPlayerHit(effectiveDamage);
+          store.recordPlayerHit(effectiveDamage);
         }
       },
     },
@@ -631,6 +648,7 @@ export function createDungeonScene(
 
   let isPaused = false;
   let isInventoryOpen = false;
+  let isCharacterOpen = false;
   let pauseOpenedAt = 0;
   let wasBrowserPointerLocked = false;
   let nativeCursorLocked = false;
@@ -640,7 +658,7 @@ export function createDungeonScene(
   const input = createInputManager("gameplay");
 
   const isOverlayActive = () =>
-    isPaused || isInventoryOpen || inspectorHandle !== null;
+    isPaused || isInventoryOpen || isCharacterOpen || inspectorHandle !== null;
 
   const syncInputContext = () => {
     if (inspectorHandle !== null) {
@@ -649,6 +667,8 @@ export function createDungeonScene(
       input.setContext("paused");
     } else if (isInventoryOpen) {
       input.setContext("inventory");
+    } else if (isCharacterOpen) {
+      input.setContext("character");
     } else {
       input.setContext("gameplay");
     }
@@ -774,6 +794,10 @@ export function createDungeonScene(
         isInventoryOpen = false;
         useGameStore.getState().setInventoryOpen(false);
       }
+      if (isCharacterOpen) {
+        isCharacterOpen = false;
+        useGameStore.getState().setCharacterOpen(false);
+      }
       releaseCursorLock();
       useGameStore.getState().setPrompt({
         visible: false,
@@ -787,7 +811,12 @@ export function createDungeonScene(
       });
     } else {
       canvas.focus({ preventScroll: true });
-      if (acquireLock && !isInventoryOpen && inspectorHandle === null) {
+      if (
+        acquireLock &&
+        !isInventoryOpen &&
+        !isCharacterOpen &&
+        inspectorHandle === null
+      ) {
         requestCursorLock();
       }
     }
@@ -824,13 +853,60 @@ export function createDungeonScene(
       });
     } else {
       canvas.focus({ preventScroll: true });
-      if (acquireLock && !isPaused && inspectorHandle === null) {
+      if (
+        acquireLock &&
+        !isPaused &&
+        !isCharacterOpen &&
+        inspectorHandle === null
+      ) {
         requestCursorLock();
       }
     }
 
     syncInputContext();
     useGameStore.getState().setInventoryOpen(isInventoryOpen);
+  };
+
+  const setCharacterOpenState = (nextOpen: boolean, acquireLock: boolean) => {
+    if (isCharacterOpen === nextOpen || disposed) {
+      return;
+    }
+    isCharacterOpen = nextOpen;
+    lastMouseX = null;
+    lastMouseY = null;
+    clearMovementInput();
+
+    if (isCharacterOpen) {
+      wasBrowserPointerLocked = false;
+      if (isPaused) {
+        isPaused = false;
+        useGameStore.getState().setPaused(false);
+      }
+      releaseCursorLock();
+      useGameStore.getState().setPrompt({
+        visible: false,
+        kind: "door",
+        key: formatKeyCode(useGameStore.getState().keybindings.interact[0] ?? "KeyE"),
+        label: "",
+        description: "",
+        doorOpen: doorTargetOpen,
+        isAnimating: doorIsAnimating,
+        blocked: false,
+      });
+    } else {
+      canvas.focus({ preventScroll: true });
+      if (
+        acquireLock &&
+        !isPaused &&
+        !isInventoryOpen &&
+        inspectorHandle === null
+      ) {
+        requestCursorLock();
+      }
+    }
+
+    syncInputContext();
+    useGameStore.getState().setCharacterOpen(isCharacterOpen);
   };
 
   const toggleInspector = async () => {
@@ -859,6 +935,9 @@ export function createDungeonScene(
       }
       if (isInventoryOpen) {
         setInventoryOpenState(false, false);
+      }
+      if (isCharacterOpen) {
+        setCharacterOpenState(false, false);
       }
       inspectorHandle = await openBabylonInspector(scene);
       if (disposed) {
@@ -908,6 +987,9 @@ export function createDungeonScene(
     if (isInventoryOpen) {
       setInventoryOpenState(false, false);
     }
+    if (isCharacterOpen) {
+      setCharacterOpenState(false, false);
+    }
     if (playerEntity.health) {
       playerEntity.health.hp = PLAYER_CONFIG.maxHp;
     }
@@ -932,8 +1014,15 @@ export function createDungeonScene(
     lastMouseY = null;
   };
   window.__rebirthRequestPause = () => {
-    if (isInventoryOpen) {
-      setInventoryOpenState(false, true);
+    if (isInventoryOpen || isCharacterOpen) {
+      if (isInventoryOpen) {
+        setInventoryOpenState(false, false);
+      }
+      if (isCharacterOpen) {
+        setCharacterOpenState(false, false);
+      }
+      canvas.focus({ preventScroll: true });
+      requestCursorLock();
       return;
     }
     if (!isPaused && inspectorHandle === null) {
@@ -953,6 +1042,12 @@ export function createDungeonScene(
     toggleInventory: () => {
       if (!isPaused && inspectorHandle === null) {
         setInventoryOpenState(!isInventoryOpen, true);
+      }
+    },
+    setCharacterOpen: (open: boolean) => setCharacterOpenState(open, true),
+    toggleCharacter: () => {
+      if (!isPaused && inspectorHandle === null) {
+        setCharacterOpenState(!isCharacterOpen, true);
       }
     },
     toggleInspector,
@@ -1008,7 +1103,9 @@ export function createDungeonScene(
       requestCursorLock();
     }
     if (event.button === 0 && event.isPrimary) {
-      requestPlayerAttack(playerEntity);
+      if (requestPlayerAttack(playerEntity)) {
+        useGameStore.getState().consumeStamina(6);
+      }
     } else if (event.button === 2) {
       setPlayerDefending(playerEntity, true);
     }
@@ -1066,13 +1163,27 @@ export function createDungeonScene(
     setInventoryOpenState(!isInventoryOpen, true);
   });
 
+  input.onAction("toggleCharacter", () => {
+    if (inspectorHandle !== null || isPaused) {
+      return;
+    }
+    setCharacterOpenState(!isCharacterOpen, true);
+  });
+
   input.onAction("pause", () => {
     if (inspectorHandle !== null) {
       void toggleInspector();
       return;
     }
-    if (isInventoryOpen) {
-      setInventoryOpenState(false, true);
+    if (isInventoryOpen || isCharacterOpen) {
+      if (isInventoryOpen) {
+        setInventoryOpenState(false, false);
+      }
+      if (isCharacterOpen) {
+        setCharacterOpenState(false, false);
+      }
+      canvas.focus({ preventScroll: true });
+      requestCursorLock();
       return;
     }
     if (!isPaused) {
@@ -1116,6 +1227,7 @@ export function createDungeonScene(
 
   // Per-frame loop: Havok PhysicsCharacterController + knockback + Recast spider AI + door animation
   let elapsed = 0;
+  let vitalRegenAccum = 0;
   scene.onBeforeRenderObservable.add(() => {
     const dt = Math.min(engine.getDeltaTime() / 1000, 0.1);
     elapsed += dt;
@@ -1141,10 +1253,17 @@ export function createDungeonScene(
     }
 
     // Step player movement + spider knockback via Havok PhysicsCharacterController
-    const isFrozen = isPaused || isInventoryOpen;
+    const isFrozen = isPaused || isInventoryOpen || isCharacterOpen;
     const prevCamX = camera.position.x;
     const prevCamZ = camera.position.z;
     if (!isFrozen) {
+      vitalRegenAccum += dt;
+      if (vitalRegenAccum >= 0.16) {
+        useGameStore
+          .getState()
+          .regenerateVitals(vitalRegenAccum, isPlayerDefending(playerEntity));
+        vitalRegenAccum = 0;
+      }
       if (physicsWorld.isReady()) {
         const nextEyePos = physicsWorld.stepPlayer(
           dt,
@@ -1219,8 +1338,26 @@ export function createDungeonScene(
           knockbackDirZ,
         }) => {
           if (enemyEntity.id === GIANT_SPIDER_CONFIG.id) {
+            const store = useGameStore.getState();
+            const derived = computeDerivedCharacterStats(
+              store.characterBase,
+              store.equipmentSlots,
+            );
+            const moveMultiplier =
+              move.variant === "overhead_chop"
+                ? 1.45
+                : move.variant === "slash_left"
+                  ? 1.15
+                  : 1.0;
+            const roll = rollPlayerMeleeDamage(
+              derived,
+              moveMultiplier,
+              SPIDER_DEFENSE,
+              SPIDER_PROTECTION,
+              Math.random,
+            );
             const result = dungeonSpider.takeDamage(
-              move.damage,
+              roll.damage,
               new Vector3(knockbackDirX, 0, knockbackDirZ),
               move.knockback,
             );
@@ -1232,11 +1369,15 @@ export function createDungeonScene(
               if (spiderEntity.enemyAI) {
                 spiderEntity.enemyAI.aiState = dungeonSpider.getState();
               }
-              useGameStore
-                .getState()
-                .recordEnemyHit(result.dealt, result.hp, result.dead);
+              store.recordEnemyHit(
+                result.dealt,
+                result.hp,
+                result.dead,
+                roll.isCrit,
+              );
               if (result.dead && !spiderDroppedLoot) {
                 spiderDroppedLoot = true;
+                store.gainXp(SPIDER_REWARD_XP);
                 lootManager.spawnSpiderCobwebDrop(
                   dungeonSpider.getPosition(),
                   camera.position,

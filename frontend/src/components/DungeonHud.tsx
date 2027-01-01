@@ -35,6 +35,7 @@ import { useGameStore } from "@/store/gameStore";
 export function DungeonHud() {
   const paused = useGameStore((s) => s.paused);
   const inventoryOpen = useGameStore((s) => s.inventoryOpen);
+  const characterOpen = useGameStore((s) => s.characterOpen);
   const inspectorOpen = useGameStore((s) => s.inspectorOpen);
   const prompt = useGameStore((s) => s.prompt);
   const combat = useGameStore((s) => s.combat);
@@ -42,6 +43,8 @@ export function DungeonHud() {
   const keybindings = useGameStore((s) => s.keybindings);
   const pickupNotice = useGameStore((s) => s.pickupNotice);
   const clearPickupNotice = useGameStore((s) => s.clearPickupNotice);
+  const levelUpNotice = useGameStore((s) => s.levelUpNotice);
+  const clearLevelUpNotice = useGameStore((s) => s.clearLevelUpNotice);
 
   useEffect(() => {
     if (!pickupNotice) {
@@ -53,7 +56,17 @@ export function DungeonHud() {
     return () => window.clearTimeout(timer);
   }, [pickupNotice, clearPickupNotice]);
 
-  const hudHidden = paused || inventoryOpen || inspectorOpen;
+  useEffect(() => {
+    if (!levelUpNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      clearLevelUpNotice();
+    }, 3400);
+    return () => window.clearTimeout(timer);
+  }, [levelUpNotice, clearLevelUpNotice]);
+
+  const hudHidden = paused || inventoryOpen || characterOpen || inspectorOpen;
   const hpPercent = Math.round((player.hp / player.maxHp) * 100);
   const spiderHpPercent = Math.round(
     (combat.spiderHp / Math.max(1, combat.spiderMaxHp)) * 100,
@@ -68,6 +81,7 @@ export function DungeonHud() {
   const moveRightKey = formatKeyCode(keybindings.moveRight[0] ?? "KeyD");
   const interactKey = formatKeyCode(keybindings.interact[0] ?? "KeyE");
   const inventoryKey = formatKeyCode(keybindings.toggleInventory[0] ?? "KeyI");
+  const characterKey = formatKeyCode(keybindings.toggleCharacter[0] ?? "KeyC");
   const pauseKey = formatKeyCode(keybindings.pause[0] ?? "Escape");
   const inspectorKey = formatKeyCode(keybindings.toggleInspector[0] ?? "F1");
   const pickupDef = pickupNotice ? ITEM_CATALOG[pickupNotice.itemId] : null;
@@ -184,7 +198,8 @@ export function DungeonHud() {
                 </div>
               ) : combat.hitMarkerIntensity > 0.15 ? (
                 <div className="pt-0.5 text-[11px] text-primary">
-                  Sword hit (-{combat.lastDealtDamage} HP)
+                  {combat.lastHitWasCrit ? "Critical hit!" : "Sword hit"} (-
+                  {combat.lastDealtDamage} HP)
                 </div>
               ) : null}
             </ItemContent>
@@ -202,6 +217,23 @@ export function DungeonHud() {
           <Badge variant="secondary" className="bg-card/85 backdrop-blur-md">
             <Skull data-icon="inline-start" />
             {combat.spiderName} Slain
+          </Badge>
+        </div>
+      )}
+
+      {/* Transient level-up notification badge */}
+      {!hudHidden && levelUpNotice && (
+        <div
+          className="pointer-events-none fixed top-24 left-1/2 -translate-x-1/2 animate-in fade-in slide-in-from-top-2 duration-150"
+          role="status"
+          aria-live="polite"
+        >
+          <Badge variant="default" className="gap-1.5 px-3 py-1 shadow-md">
+            <Sparkles data-icon="inline-start" />
+            <span>
+              Level Up! Lv.{levelUpNotice.level} (+{levelUpNotice.apGained} AP, +
+              {levelUpNotice.xpGained} XP)
+            </span>
           </Badge>
         </div>
       )}
@@ -331,6 +363,13 @@ export function DungeonHud() {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Kbd>{inventoryKey}</Kbd>
               <span>Inventory</span>
+            </div>
+
+            <Separator orientation="vertical" className="h-3.5" />
+
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Kbd>{characterKey}</Kbd>
+              <span>Character</span>
             </div>
 
             <Separator orientation="vertical" className="h-3.5" />

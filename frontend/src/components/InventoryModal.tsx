@@ -14,7 +14,6 @@ import {
 } from "@dnd-kit/core";
 import { cn } from "cn";
 import {
-  Backpack,
   Crown,
   Footprints,
   Gem,
@@ -27,7 +26,6 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -35,15 +33,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
@@ -53,7 +42,6 @@ import {
 } from "@/components/ui/tooltip";
 import {
   canEquipItemInSlot,
-  formatKeyCode,
   INVENTORY_CONFIG,
   ITEM_CATALOG,
   type EquipmentSlotId,
@@ -64,10 +52,6 @@ import {
   useGameStore,
   type InventorySlotLocation,
 } from "@/store/gameStore";
-
-interface InventoryModalProps {
-  onClose: () => void;
-}
 
 interface EquipmentSlotMeta {
   slotId: EquipmentSlotId;
@@ -203,10 +187,7 @@ function DraggableItemTile({
   }
 
   return (
-    <Tooltip
-      open={!isDragging && tooltipOpen}
-      onOpenChange={setTooltipOpen}
-    >
+    <Tooltip open={!isDragging && tooltipOpen} onOpenChange={setTooltipOpen}>
       <TooltipTrigger
         render={
           <button
@@ -275,7 +256,7 @@ function EquipmentSlotCell({
         ref={setNodeRef}
         data-equipment-slot={meta.slotId}
         className={cn(
-          "relative flex h-14 w-full items-center justify-center rounded-lg border bg-muted/35 p-1 transition-colors",
+          "relative flex h-13 w-full items-center justify-center rounded-lg border bg-muted/35 p-1 transition-colors",
           isValidHover && "border-primary bg-primary/15 ring-2 ring-primary/50",
           !isOver && isCompatible && "border-primary/50 bg-primary/5",
           isIncompatibleHover &&
@@ -330,17 +311,23 @@ function InventoryGridSlotCell({
   );
 }
 
-export function InventoryModal({ onClose }: InventoryModalProps) {
-  const open = useGameStore((s) => s.inventoryOpen);
+export function InventoryHeaderBadge() {
+  const inventorySlots = useGameStore((s) => s.inventorySlots);
+  const occupiedCount = useMemo(
+    () => inventorySlots.filter((slot) => slot !== null).length,
+    [inventorySlots],
+  );
+  return (
+    <Badge variant="secondary">
+      {occupiedCount} / {INVENTORY_CONFIG.slotCount} Slots Used
+    </Badge>
+  );
+}
+
+export function InventoryWindowContent() {
   const inventorySlots = useGameStore((s) => s.inventorySlots);
   const equipmentSlots = useGameStore((s) => s.equipmentSlots);
   const moveInventoryItem = useGameStore((s) => s.moveInventoryItem);
-  const inventoryKey = formatKeyCode(
-    useGameStore((s) => s.keybindings.toggleInventory[0] ?? "KeyI"),
-  );
-  const pauseKey = formatKeyCode(
-    useGameStore((s) => s.keybindings.pause[0] ?? "Escape"),
-  );
 
   const [activeDrag, setActiveDrag] = useState<{
     location: InventorySlotLocation;
@@ -353,21 +340,9 @@ export function InventoryModal({ onClose }: InventoryModalProps) {
     }),
   );
 
-  const occupiedCount = useMemo(
-    () => inventorySlots.filter((slot) => slot !== null).length,
-    [inventorySlots],
-  );
-
   const draggingItemDef = activeDrag
     ? (ITEM_CATALOG[activeDrag.stack.itemId] ?? null)
     : null;
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      setActiveDrag(null);
-      onClose();
-    }
-  };
 
   const handleDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current as
@@ -393,135 +368,97 @@ export function InventoryModal({ onClose }: InventoryModalProps) {
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="sm:max-w-3xl"
+    <TooltipProvider delay={180}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => setActiveDrag(null)}
       >
-        <DialogHeader>
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Backpack className="size-4 text-primary" />
-              <DialogTitle>Character Inventory</DialogTitle>
-            </div>
-            <Badge variant="secondary">
-              {occupiedCount} / {INVENTORY_CONFIG.slotCount} Slots Used
-            </Badge>
-          </div>
-          <DialogDescription>
-            Drag and drop items across your pack or into matching equipment slots.
-          </DialogDescription>
-        </DialogHeader>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[252px_1fr]">
+          {/* Left panel: Equipment Slots */}
+          <Card size="sm" className="bg-muted/20">
+            <CardHeader>
+              <CardTitle>Equipment</CardTitle>
+              <CardDescription>Armor, accessories &amp; weapons</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2.5">
+              {/* Armor slots: Headgear, Body, Gloves, Leggings */}
+              <div className="grid grid-cols-2 gap-2">
+                {ARMOR_SLOTS.map((meta) => (
+                  <EquipmentSlotCell
+                    key={meta.slotId}
+                    meta={meta}
+                    stack={equipmentSlots[meta.slotId]}
+                    draggingItemDef={draggingItemDef}
+                  />
+                ))}
+              </div>
 
-        <TooltipProvider delay={180}>
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragStart={handleDragStart}
-            onDragEnd={handleDragEnd}
-            onDragCancel={() => setActiveDrag(null)}
-          >
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-[260px_1fr]">
-              {/* Left panel: Equipment Slots */}
-              <Card size="sm" className="bg-muted/20">
-                <CardHeader>
-                  <CardTitle>Equipment</CardTitle>
-                  <CardDescription>Armor, accessories & weapons</CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-3">
-                  {/* Armor slots: Headgear, Body, Gloves, Leggings */}
-                  <div className="grid grid-cols-2 gap-2">
-                    {ARMOR_SLOTS.map((meta) => (
-                      <EquipmentSlotCell
-                        key={meta.slotId}
-                        meta={meta}
-                        stack={equipmentSlots[meta.slotId]}
-                        draggingItemDef={draggingItemDef}
-                      />
-                    ))}
-                  </div>
+              <Separator />
 
-                  <Separator />
+              {/* 2 Accessories slots */}
+              <div className="grid grid-cols-2 gap-2">
+                {ACCESSORY_SLOTS.map((meta) => (
+                  <EquipmentSlotCell
+                    key={meta.slotId}
+                    meta={meta}
+                    stack={equipmentSlots[meta.slotId]}
+                    draggingItemDef={draggingItemDef}
+                  />
+                ))}
+              </div>
 
-                  {/* 2 Accessories slots */}
-                  <div className="grid grid-cols-2 gap-2">
-                    {ACCESSORY_SLOTS.map((meta) => (
-                      <EquipmentSlotCell
-                        key={meta.slotId}
-                        meta={meta}
-                        stack={equipmentSlots[meta.slotId]}
-                        draggingItemDef={draggingItemDef}
-                      />
-                    ))}
-                  </div>
+              <Separator />
 
-                  <Separator />
+              {/* Primary & Secondary Weapon slots */}
+              <div className="grid grid-cols-2 gap-2">
+                {WEAPON_SLOTS.map((meta) => (
+                  <EquipmentSlotCell
+                    key={meta.slotId}
+                    meta={meta}
+                    stack={equipmentSlots[meta.slotId]}
+                    draggingItemDef={draggingItemDef}
+                  />
+                ))}
+              </div>
+            </CardContent>
+          </Card>
 
-                  {/* Primary & Secondary Weapon slots */}
-                  <div className="grid grid-cols-2 gap-2">
-                    {WEAPON_SLOTS.map((meta) => (
-                      <EquipmentSlotCell
-                        key={meta.slotId}
-                        meta={meta}
-                        stack={equipmentSlots[meta.slotId]}
-                        draggingItemDef={draggingItemDef}
-                      />
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
+          {/* Right panel: Drag-and-Drop Inventory Grid */}
+          <Card size="sm" className="bg-muted/20">
+            <CardHeader>
+              <CardTitle>Backpack</CardTitle>
+              <CardDescription>
+                Drag items between slots to organize or equip gear
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-5 gap-2">
+                {inventorySlots.map((stack, index) => (
+                  <InventoryGridSlotCell
+                    key={index}
+                    index={index}
+                    stack={stack}
+                  />
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
 
-              {/* Right panel: Drag-and-Drop Inventory Grid */}
-              <Card size="sm" className="bg-muted/20">
-                <CardHeader>
-                  <CardTitle>Backpack</CardTitle>
-                  <CardDescription>
-                    Drag items between slots to organize or stack materials
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-5 gap-2">
-                    {inventorySlots.map((stack, index) => (
-                      <InventoryGridSlotCell
-                        key={index}
-                        index={index}
-                        stack={stack}
-                      />
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {createPortal(
-              <DragOverlay zIndex={100} dropAnimation={null}>
-                {activeDrag && draggingItemDef ? (
-                  <div className="pointer-events-none flex size-16 items-center justify-center rounded-lg border border-primary bg-card/95 p-1 shadow-xl ring-2 ring-primary/40">
-                    <ItemVisual
-                      def={draggingItemDef}
-                      stack={activeDrag.stack}
-                    />
-                  </div>
-                ) : null}
-              </DragOverlay>,
-              document.body,
-            )}
-          </DndContext>
-        </TooltipProvider>
-
-        <DialogFooter className="sm:justify-between">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>Press</span>
-            <Kbd>{inventoryKey}</Kbd>
-            <span>or</span>
-            <Kbd>{pauseKey}</Kbd>
-            <span>to close</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Close Inventory
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        {createPortal(
+          <DragOverlay zIndex={100} dropAnimation={null}>
+            {activeDrag && draggingItemDef ? (
+              <div className="pointer-events-none flex size-16 items-center justify-center rounded-lg border border-primary bg-card/95 p-1 shadow-xl ring-2 ring-primary/40">
+                <ItemVisual def={draggingItemDef} stack={activeDrag.stack} />
+              </div>
+            ) : null}
+          </DragOverlay>,
+          document.body,
+        )}
+      </DndContext>
+    </TooltipProvider>
   );
 }

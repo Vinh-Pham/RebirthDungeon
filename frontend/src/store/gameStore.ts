@@ -1,15 +1,18 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
+import { applyCharacterXpGain } from "@/game/characterStats";
 import {
   canEquipItemInSlot,
   DEFAULT_KEYBINDINGS,
   GameSettingsSchema,
   GIANT_SPIDER_CONFIG,
+  INITIAL_CHARACTER_STATS,
   INVENTORY_CONFIG,
   ITEM_CATALOG,
   KeybindingsSchema,
   PLAYER_CONFIG,
+  type CharacterBaseStats,
   type EquipmentSlotId,
   type InputAction,
   type InventoryStack,
@@ -39,6 +42,13 @@ export interface PickupNoticeState {
   seq: number;
 }
 
+export interface LevelUpNoticeState {
+  level: number;
+  apGained: number;
+  xpGained: number;
+  seq: number;
+}
+
 export interface CombatHudState {
   spiderName: string;
   spiderAggroed: boolean;
@@ -54,6 +64,7 @@ export interface CombatHudState {
   activeAttackLabel: string | null;
   hitMarkerIntensity: number;
   lastDealtDamage: number;
+  lastHitWasCrit: boolean;
 }
 
 export interface PlayerHudState {
@@ -74,20 +85,24 @@ export interface EngineSubsystemState {
 interface GameStoreState {
   paused: boolean;
   inventoryOpen: boolean;
+  characterOpen: boolean;
   inspectorOpen: boolean;
   mouseSensitivity: number;
   keybindings: Keybindings;
   player: PlayerHudState;
+  characterBase: CharacterBaseStats;
   prompt: InteractionPromptState;
   combat: CombatHudState;
   subsystems: EngineSubsystemState;
   inventorySlots: (InventoryStack | null)[];
   equipmentSlots: Record<EquipmentSlotId, InventoryStack | null>;
   pickupNotice: PickupNoticeState | null;
+  levelUpNotice: LevelUpNoticeState | null;
 
   // Actions called by Babylon 60 FPS loop (via useGameStore.getState()) or React UI
   setPaused: (paused: boolean) => void;
   setInventoryOpen: (open: boolean) => void;
+  setCharacterOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setMouseSensitivity: (sensitivity: number) => void;
   setActionKeys: (action: InputAction, codes: string[]) => void;
@@ -96,7 +111,15 @@ interface GameStoreState {
   setSpiderAggro: (aggroed: boolean) => void;
   recordPlayerHit: (damage: number) => void;
   recordPlayerBlockedHit: (damageTaken: number, rawDamage: number) => void;
-  recordEnemyHit: (damage: number, remainingHp: number, dead: boolean) => void;
+  recordEnemyHit: (
+    damage: number,
+    remainingHp: number,
+    dead: boolean,
+    isCrit?: boolean,
+  ) => void;
+  gainXp: (amount: number) => void;
+  consumeStamina: (amount: number) => void;
+  regenerateVitals: (dt: number, defending?: boolean) => void;
   setActiveAttackLabel: (label: string | null) => void;
   setHitMarkerIntensity: (intensity: number) => void;
   setHitFlashIntensity: (intensity: number) => void;
@@ -112,6 +135,7 @@ interface GameStoreState {
     to: InventorySlotLocation,
   ) => boolean;
   clearPickupNotice: () => void;
+  clearLevelUpNotice: () => void;
   resetCombatStats: () => void;
 }
 
@@ -141,6 +165,7 @@ const INITIAL_COMBAT: CombatHudState = {
   activeAttackLabel: null,
   hitMarkerIntensity: 0,
   lastDealtDamage: 0,
+  lastHitWasCrit: false,
 };
 
 const INITIAL_PLAYER: PlayerHudState = {
@@ -179,21 +204,25 @@ function cloneDefaultKeybindings(): Keybindings {
     moveRight: [...DEFAULT_KEYBINDINGS.moveRight],
     interact: [...DEFAULT_KEYBINDINGS.interact],
     toggleInventory: [...DEFAULT_KEYBINDINGS.toggleInventory],
+    toggleCharacter: [...DEFAULT_KEYBINDINGS.toggleCharacter],
     pause: [...DEFAULT_KEYBINDINGS.pause],
     toggleInspector: [...DEFAULT_KEYBINDINGS.toggleInspector],
   };
 }
 
 let pickupNoticeSeq = 0;
+let levelUpNoticeSeq = 0;
 
 export const useGameStore = create<GameStoreState>()(
   immer((set) => ({
     paused: false,
     inventoryOpen: false,
+    characterOpen: false,
     inspectorOpen: false,
     mouseSensitivity: PLAYER_CONFIG.mouseSensitivity,
     keybindings: cloneDefaultKeybindings(),
     player: { ...INITIAL_PLAYER },
+    characterBase: { ...INITIAL_CHARACTER_STATS },
     prompt: { ...INITIAL_PROMPT },
     combat: { ...INITIAL_COMBAT },
     subsystems: {
@@ -205,6 +234,7 @@ export const useGameStore = create<GameStoreState>()(
     inventorySlots: createEmptyInventorySlots(),
     equipmentSlots: createInitialEquipmentSlots(),
     pickupNotice: null,
+    levelUpNotice: null,
 
     setPaused: (paused) =>
       set((state) => {
@@ -214,6 +244,11 @@ export const useGameStore = create<GameStoreState>()(
     setInventoryOpen: (open) =>
       set((state) => {
         state.inventoryOpen = open;
+      }),
+
+    setCharacterOpen: (open) =>
+      set((state) => {
+        state.characterOpen = open;
       }),
 
     setInspectorOpen: (open) =>
@@ -275,9 +310,8 @@ export const useGameStore = create<GameStoreState>()(
         state.combat.hitCount += 1;
         state.combat.lastDamage = damage;
         state.combat.hitFlashIntensity = 1.0;
-        // Clamp HP at 10 minimum for now while there is no death/respawn screen yet,
-        // or let it reach 0 and allow rebirth recovery from pause menu!
-        state.player.hp = Math.max(0, state.player.hp - damage);
+        state.characterBase.hp = Math.max(0, state.characterBase.hp - damage);
+        state.player.hp = Math.round(state.characterBase.hp);
       }),
 
     recordPlayerBlockedHit: (damageTaken, rawDamage) =>
@@ -286,17 +320,76 @@ export const useGameStore = create<GameStoreState>()(
         state.combat.lastDamage = damageTaken;
         state.combat.lastMitigatedDamage = Math.max(0, rawDamage - damageTaken);
         state.combat.blockFlashIntensity = 1.0;
-        state.player.hp = Math.max(0, state.player.hp - damageTaken);
+        state.characterBase.hp = Math.max(
+          0,
+          state.characterBase.hp - damageTaken,
+        );
+        state.player.hp = Math.round(state.characterBase.hp);
       }),
 
-    recordEnemyHit: (damage, remainingHp, dead) =>
+    recordEnemyHit: (damage, remainingHp, dead, isCrit = false) =>
       set((state) => {
         state.combat.spiderHp = Math.max(0, remainingHp);
         state.combat.spiderDead = dead;
         state.combat.lastDealtDamage = damage;
+        state.combat.lastHitWasCrit = isCrit;
         state.combat.hitMarkerIntensity = 1.0;
         if (dead) {
           state.combat.spiderAggroed = false;
+        }
+      }),
+
+    gainXp: (amount) =>
+      set((state) => {
+        const res = applyCharacterXpGain(state.characterBase, amount);
+        state.player.hp = Math.round(state.characterBase.hp);
+        state.player.maxHp = Math.round(state.characterBase.maxHp);
+        state.player.stamina = Math.round(state.characterBase.stamina);
+        state.player.maxStamina = Math.round(state.characterBase.maxStamina);
+        if (res.levelsGained > 0) {
+          levelUpNoticeSeq += 1;
+          state.levelUpNotice = {
+            level: state.characterBase.level,
+            apGained: res.apGained,
+            xpGained: amount,
+            seq: levelUpNoticeSeq,
+          };
+        }
+      }),
+
+    consumeStamina: (amount) =>
+      set((state) => {
+        if (amount <= 0) {
+          return;
+        }
+        state.characterBase.stamina = Math.max(
+          0,
+          state.characterBase.stamina - amount,
+        );
+        state.player.stamina = Math.round(state.characterBase.stamina);
+      }),
+
+    regenerateVitals: (dt, defending = false) =>
+      set((state) => {
+        if (dt <= 0) {
+          return;
+        }
+        const cb = state.characterBase;
+        let changed = false;
+
+        if (cb.mp < cb.maxMp) {
+          cb.mp = Math.min(cb.maxMp, cb.mp + dt * 0.8);
+          changed = true;
+        }
+
+        const stamRate = defending ? 1.2 : 4.5;
+        if (cb.stamina < cb.maxStamina) {
+          cb.stamina = Math.min(cb.maxStamina, cb.stamina + dt * stamRate);
+          changed = true;
+        }
+
+        if (changed) {
+          state.player.stamina = Math.round(cb.stamina);
         }
       }),
 
@@ -503,15 +596,23 @@ export const useGameStore = create<GameStoreState>()(
         state.pickupNotice = null;
       }),
 
+    clearLevelUpNotice: () =>
+      set((state) => {
+        state.levelUpNotice = null;
+      }),
+
     resetCombatStats: () =>
       set((state) => {
         state.inventoryOpen = false;
+        state.characterOpen = false;
         state.player = { ...INITIAL_PLAYER };
+        state.characterBase = { ...INITIAL_CHARACTER_STATS };
         state.combat = { ...INITIAL_COMBAT };
         state.prompt = { ...INITIAL_PROMPT };
         state.inventorySlots = createEmptyInventorySlots();
         state.equipmentSlots = createInitialEquipmentSlots();
         state.pickupNotice = null;
+        state.levelUpNotice = null;
       }),
   })),
 );
