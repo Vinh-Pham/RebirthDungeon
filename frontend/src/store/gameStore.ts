@@ -9,6 +9,7 @@ import {
   PLAYER_CONFIG,
   type InputAction,
   type Keybindings,
+  type PlayerState,
 } from "@/game/schemas";
 
 export interface InteractionPromptState {
@@ -24,9 +25,15 @@ export interface InteractionPromptState {
 export interface CombatHudState {
   spiderName: string;
   spiderAggroed: boolean;
+  spiderHp: number;
+  spiderMaxHp: number;
+  spiderDead: boolean;
   hitFlashIntensity: number;
   hitCount: number;
   lastDamage: number;
+  activeAttackLabel: string | null;
+  hitMarkerIntensity: number;
+  lastDealtDamage: number;
 }
 
 export interface PlayerHudState {
@@ -34,12 +41,14 @@ export interface PlayerHudState {
   maxHp: number;
   stamina: number;
   maxStamina: number;
+  state: PlayerState;
 }
 
 export interface EngineSubsystemState {
   physicsReady: boolean;
   navMeshReady: boolean;
   navMeshPathNodes: number;
+  ecsEntities: number;
 }
 
 interface GameStoreState {
@@ -61,10 +70,15 @@ interface GameStoreState {
   setPrompt: (prompt: InteractionPromptState) => void;
   setSpiderAggro: (aggroed: boolean) => void;
   recordPlayerHit: (damage: number) => void;
+  recordEnemyHit: (damage: number, remainingHp: number, dead: boolean) => void;
+  setActiveAttackLabel: (label: string | null) => void;
+  setHitMarkerIntensity: (intensity: number) => void;
   setHitFlashIntensity: (intensity: number) => void;
   setPhysicsReady: (ready: boolean) => void;
   setNavMeshReady: (ready: boolean) => void;
   setNavMeshPathNodes: (count: number) => void;
+  setPlayerState: (state: PlayerState) => void;
+  setEcsEntities: (count: number) => void;
   resetCombatStats: () => void;
 }
 
@@ -81,9 +95,15 @@ const INITIAL_PROMPT: InteractionPromptState = {
 const INITIAL_COMBAT: CombatHudState = {
   spiderName: GIANT_SPIDER_CONFIG.name,
   spiderAggroed: false,
+  spiderHp: GIANT_SPIDER_CONFIG.maxHp,
+  spiderMaxHp: GIANT_SPIDER_CONFIG.maxHp,
+  spiderDead: false,
   hitFlashIntensity: 0,
   hitCount: 0,
   lastDamage: 0,
+  activeAttackLabel: null,
+  hitMarkerIntensity: 0,
+  lastDealtDamage: 0,
 };
 
 const INITIAL_PLAYER: PlayerHudState = {
@@ -91,6 +111,7 @@ const INITIAL_PLAYER: PlayerHudState = {
   maxHp: PLAYER_CONFIG.maxHp,
   stamina: PLAYER_CONFIG.maxStamina,
   maxStamina: PLAYER_CONFIG.maxStamina,
+  state: "idle",
 };
 
 function cloneDefaultKeybindings(): Keybindings {
@@ -118,6 +139,7 @@ export const useGameStore = create<GameStoreState>()(
       physicsReady: false,
       navMeshReady: false,
       navMeshPathNodes: 0,
+      ecsEntities: 0,
     },
 
     setPaused: (paused) =>
@@ -188,6 +210,32 @@ export const useGameStore = create<GameStoreState>()(
         state.player.hp = Math.max(0, state.player.hp - damage);
       }),
 
+    recordEnemyHit: (damage, remainingHp, dead) =>
+      set((state) => {
+        state.combat.spiderHp = Math.max(0, remainingHp);
+        state.combat.spiderDead = dead;
+        state.combat.lastDealtDamage = damage;
+        state.combat.hitMarkerIntensity = 1.0;
+        if (dead) {
+          state.combat.spiderAggroed = false;
+        }
+      }),
+
+    setActiveAttackLabel: (label) =>
+      set((state) => {
+        if (state.combat.activeAttackLabel !== label) {
+          state.combat.activeAttackLabel = label;
+        }
+      }),
+
+    setHitMarkerIntensity: (intensity) =>
+      set((state) => {
+        const quantized = Math.round(intensity * 20) / 20;
+        if (state.combat.hitMarkerIntensity !== quantized) {
+          state.combat.hitMarkerIntensity = quantized;
+        }
+      }),
+
     setHitFlashIntensity: (intensity) =>
       set((state) => {
         const quantized = Math.round(intensity * 20) / 20;
@@ -210,6 +258,20 @@ export const useGameStore = create<GameStoreState>()(
       set((state) => {
         if (state.subsystems.navMeshPathNodes !== count) {
           state.subsystems.navMeshPathNodes = count;
+        }
+      }),
+
+    setPlayerState: (playerState) =>
+      set((state) => {
+        if (state.player.state !== playerState) {
+          state.player.state = playerState;
+        }
+      }),
+
+    setEcsEntities: (count) =>
+      set((state) => {
+        if (state.subsystems.ecsEntities !== count) {
+          state.subsystems.ecsEntities = count;
         }
       }),
 

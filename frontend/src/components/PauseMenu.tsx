@@ -71,6 +71,9 @@ export function PauseMenu({
           <Badge variant={subsystems.navMeshReady ? "secondary" : "outline"}>
             NavMesh {subsystems.navMeshReady ? "Ready" : "Loading"}
           </Badge>
+          <Badge variant="secondary">
+            ECS {subsystems.ecsEntities} Entities
+          </Badge>
         </div>
 
         <Separator />

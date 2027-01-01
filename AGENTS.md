@@ -70,6 +70,15 @@ These five libraries are installed **and actively wired into the game**. Use the
   - Keep the Vite 8 tree-shaking side-effect imports (`thinInstanceMesh`, `baseTexture.polynomial`, `animatable`, `debugLayer`) loaded alongside the Inspector.
   - Always release cursor lock while the Inspector is open, and dispose the returned `InspectorToken` when closing or disposing the scene.
 
+### 6. `miniplex` — Entity Component System (ECS) & Character States
+- **Location**: [frontend/src/game/ecs/world.ts](frontend/src/game/ecs/world.ts), [frontend/src/game/ecs/systems.ts](frontend/src/game/ecs/systems.ts)
+- **Use when**:
+  - Registering gameplay entities (player, enemies, interactable doors/chests, projectiles, pickups, traps) and driving state machines (`playerState`: `"idle"` | `"walking"` | `"inspecting"` | `"staggered"`, viewmodel animations, combat/status systems).
+- **Rules**:
+  - Model new entity capabilities as optional typed components on `DungeonEntity` and write decoupled frame systems over `world.with(...)` queries inside `ecs/systems.ts`.
+  - Keep ECS simulation decoupled from React — push only HUD-relevant summaries (e.g., `player.state`, entity count) to Zustand via `useGameStore.getState()`.
+  - Clear the `World` (`ecsWorld.clear()`) on scene disposal.
+
 ---
 
 ## Installed Expand Libraries (Reserved for Future Features)
@@ -80,7 +89,6 @@ These libraries are already installed in [frontend/package.json](frontend/packag
 | --- | --- |
 | `rot-js` | Procedural 2D dungeon floor/room/corridor generation & FOV (stamped into 3D with Sculta tiles). |
 | `pure-rand` | Deterministic seeded PRNG for reproducible dungeon seeds, loot rolls, and combat RNG. |
-| `miniplex` | Entity Component System (ECS) once entity count grows across enemies, traps, projectiles, and pickups. |
 | `yuka` | Steering behaviors (flanking, group avoidance, perception/memory) on top of Recast pathfinding. |
 | `@dnd-kit/core` | Drag-and-drop RPG inventory grids, equipment slots, and hotbar assignment. |
 | `vitest` | Unit tests for pure TypeScript RPG math (damage formulas, stat modifiers, loot tables, dungeon generators). |

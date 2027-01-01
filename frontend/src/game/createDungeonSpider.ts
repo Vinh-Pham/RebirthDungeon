@@ -1,4 +1,5 @@
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
@@ -10,7 +11,20 @@ import {
   type EnemyConfig,
 } from "@/game/schemas";
 
-export type SpiderAIState = "idle" | "chase" | "windup" | "strike" | "recover";
+export type SpiderAIState =
+  | "idle"
+  | "chase"
+  | "windup"
+  | "strike"
+  | "recover"
+  | "hurt"
+  | "dead";
+
+export interface SpiderDamageResult {
+  dealt: number;
+  hp: number;
+  dead: boolean;
+}
 
 export interface SpiderUpdateContext {
   dt: number;
@@ -29,10 +43,17 @@ export interface DungeonSpiderCallbacks {
 
 export interface DungeonSpiderHandle {
   update: (ctx: SpiderUpdateContext) => void;
+  takeDamage: (
+    amount: number,
+    knockbackDir: Vector3,
+    knockbackForce: number,
+  ) => SpiderDamageResult;
   reset: () => void;
   dispose: () => void;
   getState: () => SpiderAIState;
   getPosition: () => Vector3;
+  getHp: () => number;
+  isDead: () => boolean;
 }
 
 interface LegRig {
@@ -177,14 +198,25 @@ export function createDungeonSpider(
   let loaded = false;
   let state: SpiderAIState = "idle";
   let aggroed = false;
+  let hp = config.maxHp;
   let stateTimer = 0;
   let attackCooldown = 0;
   let hitAppliedThisStrike = false;
+  let hurtTimer = 0;
+  let hitFlashTimer = 0;
+  let deathProgress = 0;
   let gaitPhase = 0;
   let moveBlend = 0;
   let repathTimer = 0;
   let currentPath: Vector3[] = [];
   const strikeDir = new Vector3(0, 0, -1);
+  const knockbackVel = new Vector3(0, 0, 0);
+
+  const flashableMaterials: Array<{
+    mat: { emissiveColor?: Color3 };
+    baseEmissive: Color3;
+  }> = [];
+  const hitFlashColor = new Color3(0.85, 0.14, 0.08);
 
   const setAggro = (next: boolean) => {
     if (aggroed === next) {
@@ -192,6 +224,20 @@ export function createDungeonSpider(
     }
     aggroed = next;
     callbacks?.onAggroChange?.(aggroed);
+  };
+
+  const applyHitFlash = (intensity: number) => {
+    const t = clamp(intensity, 0, 1);
+    for (const entry of flashableMaterials) {
+      if (entry.mat.emissiveColor) {
+        Color3.LerpToRef(
+          entry.baseEmissive,
+          hitFlashColor,
+          t,
+          entry.mat.emissiveColor,
+        );
+      }
+    }
   };
 
   // Load all 4 Sculta spider GLB assets asynchronously
@@ -216,6 +262,13 @@ export function createDungeonSpider(
         for (const mat of container.materials) {
           if ("maxSimultaneousLights" in mat) {
             (mat as { maxSimultaneousLights: number }).maxSimultaneousLights = 8;
+          }
+          const emissiveMat = mat as unknown as { emissiveColor?: Color3 };
+          if (emissiveMat.emissiveColor) {
+            flashableMaterials.push({
+              mat: emissiveMat,
+              baseEmissive: emissiveMat.emissiveColor.clone(),
+            });
           }
         }
       }
@@ -363,6 +416,50 @@ export function createDungeonSpider(
       repathTimer = Math.max(0, repathTimer - dt);
     }
 
+    // Apply decaying sword-hit knockback velocity even during hurt/death frames
+    if (knockbackVel.lengthSquared() > 0.0004) {
+      root.position.x += knockbackVel.x * dt;
+      root.position.z += knockbackVel.z * dt;
+      clampSpiderPosition(root.position, doorOpen);
+      knockbackVel.scaleInPlace(Math.exp(-9.5 * dt));
+    } else {
+      knockbackVel.setAll(0);
+    }
+
+    // Decay crimson hit-flash emissive tint back to base chitin color
+    if (hitFlashTimer > 0) {
+      hitFlashTimer = Math.max(0, hitFlashTimer - dt);
+      applyHitFlash(hitFlashTimer / 0.22);
+    }
+
+    // Dead state: dramatic collapse & leg-curl death animation
+    if (state === "dead") {
+      deathProgress = Math.min(1, deathProgress + dt / 0.82);
+      const t = smoothstep(deathProgress);
+
+      bodyPivot.position.y = lerp(BODY_REST_Y, 0.28, t);
+      bodyPivot.position.z = lerp(bodyPivot.position.z, 0, dt * 6);
+      bodyPivot.rotation.x = lerp(bodyPivot.rotation.x, -0.22, t);
+      bodyPivot.rotation.z = lerp(0, 2.75, t);
+
+      const limpFangPitch = lerp(-0.1, 0.22, t);
+      rightFangPivot.rotation.x = limpFangPitch;
+      rightFangPivot.rotation.z = lerp(0.06, -0.08, t);
+      rightFangPivot.rotation.y = 0;
+      leftFangPivot.rotation.x = limpFangPitch;
+      leftFangPivot.rotation.z = lerp(-0.06, 0.08, t);
+      leftFangPivot.rotation.y = 0;
+
+      for (const leg of legs) {
+        const twitch =
+          (1 - t) * Math.sin(elapsed * 22 + leg.phaseOffset) * 0.14;
+        leg.hipPivot.rotation.y = leg.baseYaw;
+        leg.hipPivot.rotation.z = lerp(0.1, 0.78, t) + twitch;
+        leg.kneePivot.rotation.z = lerp(0, -1.35, t);
+      }
+      return;
+    }
+
     const toPlayerX = playerPosition.x - root.position.x;
     const toPlayerZ = playerPosition.z - root.position.z;
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
@@ -386,8 +483,22 @@ export function createDungeonSpider(
     let rearAmount = 0;
     let fangFlare = 0;
     let lungeOffsetZ = 0;
+    let hurtRoll = 0;
 
-    if (state === "idle") {
+    if (state === "hurt") {
+      hurtTimer = Math.max(0, hurtTimer - dt);
+      const hurtPulse = Math.sin((hurtTimer / 0.24) * Math.PI);
+      rearAmount = hurtPulse * 0.55;
+      fangFlare = hurtPulse * 0.75;
+      lungeOffsetZ = -0.18 * hurtPulse;
+      hurtRoll = Math.sin(elapsed * 45) * 0.18 * hurtPulse;
+
+      if (hurtTimer <= 0) {
+        state = "chase";
+        stateTimer = 0;
+        repathTimer = 0;
+      }
+    } else if (state === "idle") {
       rotateToward(0, doorwayZ, dt, 0.35);
     } else if (state === "chase") {
       const waypoint = computeNextWaypoint(
@@ -517,7 +628,7 @@ export function createDungeonSpider(
     bodyPivot.position.y = BODY_REST_Y + idleBreath + walkBob + rearAmount * 0.24;
     bodyPivot.position.z = lungeOffsetZ;
     bodyPivot.rotation.x = -rearAmount * 0.52 + idleBreath * 0.4;
-    bodyPivot.rotation.z = walkRoll;
+    bodyPivot.rotation.z = walkRoll + hurtRoll;
 
     const idleFangTwitch =
       (aggroed ? 0.08 : 0.025) * Math.sin(elapsed * (aggroed ? 7.5 : 3.2));
@@ -575,13 +686,64 @@ export function createDungeonSpider(
     }
   };
 
+  const takeDamage = (
+    amount: number,
+    knockbackDir: Vector3,
+    knockbackForce: number,
+  ): SpiderDamageResult => {
+    if (disposed || state === "dead" || amount <= 0) {
+      return { dealt: 0, hp, dead: state === "dead" };
+    }
+
+    hp = Math.max(0, hp - amount);
+    hitFlashTimer = 0.22;
+    applyHitFlash(1.0);
+
+    const kbLen = Math.hypot(knockbackDir.x, knockbackDir.z);
+    if (kbLen > 0.001 && knockbackForce > 0) {
+      knockbackVel.set(
+        (knockbackDir.x / kbLen) * knockbackForce,
+        0,
+        (knockbackDir.z / kbLen) * knockbackForce,
+      );
+    }
+
+    if (hp <= 0) {
+      state = "dead";
+      stateTimer = 0;
+      deathProgress = 0;
+      hurtTimer = 0;
+      hitAppliedThisStrike = false;
+      currentPath = [];
+      setAggro(false);
+      callbacks?.onPathNodesChange?.(0);
+      return { dealt: amount, hp: 0, dead: true };
+    }
+
+    setAggro(true);
+    state = "hurt";
+    hurtTimer = 0.24;
+    stateTimer = 0;
+    hitAppliedThisStrike = false;
+    repathTimer = 0;
+    return { dealt: amount, hp, dead: false };
+  };
+
   const reset = () => {
     root.position.copyFrom(spawn);
     root.rotation.y = Math.PI;
+    bodyPivot.position.set(0, BODY_REST_Y, 0);
+    bodyPivot.rotation.set(0, 0, 0);
+    hp = config.maxHp;
     state = "idle";
     stateTimer = 0;
     attackCooldown = 0;
     hitAppliedThisStrike = false;
+    hurtTimer = 0;
+    hitFlashTimer = 0;
+    deathProgress = 0;
+    knockbackVel.setAll(0);
+    applyHitFlash(0);
     repathTimer = 0;
     currentPath = [];
     setAggro(false);
@@ -595,9 +757,12 @@ export function createDungeonSpider(
 
   return {
     update,
+    takeDamage,
     reset,
     dispose,
     getState: () => state,
     getPosition: () => root.position.clone(),
+    getHp: () => hp,
+    isDead: () => state === "dead",
   };
 }

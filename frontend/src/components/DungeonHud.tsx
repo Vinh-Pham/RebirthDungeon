@@ -3,6 +3,8 @@ import {
   DoorOpen,
   Heart,
   LoaderCircle,
+  Skull,
+  Swords,
   TriangleAlert,
 } from "lucide-react";
 
@@ -35,6 +37,13 @@ export function DungeonHud() {
 
   const hudHidden = paused || inspectorOpen;
   const hpPercent = Math.round((player.hp / player.maxHp) * 100);
+  const spiderHpPercent = Math.round(
+    (combat.spiderHp / Math.max(1, combat.spiderMaxHp)) * 100,
+  );
+  const showSpiderBar =
+    !combat.spiderDead &&
+    (combat.spiderAggroed || combat.spiderHp < combat.spiderMaxHp);
+  const stanceDisplay = combat.activeAttackLabel ?? player.state;
   const moveForwardKey = formatKeyCode(keybindings.moveForward[0] ?? "KeyW");
   const moveLeftKey = formatKeyCode(keybindings.moveLeft[0] ?? "KeyA");
   const moveBackKey = formatKeyCode(keybindings.moveBackward[0] ?? "KeyS");
@@ -54,15 +63,23 @@ export function DungeonHud() {
         />
       )}
 
-      {/* Subtle center reticle (hidden while pause menu or inspector is open) */}
+      {/* Subtle center reticle + crisp hitmarker when sword connects */}
       {!hudHidden && (
         <div
-          className="pointer-events-none fixed top-1/2 left-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/70 shadow-sm"
+          className="pointer-events-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
           aria-hidden="true"
-        />
+        >
+          <div className="size-1.5 rounded-full bg-foreground/75 shadow-sm" />
+          {combat.hitMarkerIntensity > 0 && (
+            <div
+              className="pointer-events-none absolute top-1/2 left-1/2 size-5 -translate-x-1/2 -translate-y-1/2 rotate-45 border-2 border-primary/90 transition-opacity duration-75"
+              style={{ opacity: combat.hitMarkerIntensity }}
+            />
+          )}
+        </div>
       )}
 
-      {/* Player RPG vitality card (Zustand + Zod configured HP) */}
+      {/* Player RPG vitality card (Zustand + Zod configured HP + Miniplex ECS stance) */}
       {!hudHidden && (
         <div
           className="pointer-events-none fixed top-4 left-4 w-56"
@@ -83,23 +100,69 @@ export function DungeonHud() {
                   {() => `${player.hp} / ${player.maxHp}`}
                 </ProgressValue>
               </Progress>
+              <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted-foreground">
+                <span>Stance</span>
+                <span className="capitalize text-foreground/85">
+                  {stanceDisplay}
+                </span>
+              </div>
             </ItemContent>
           </Item>
         </div>
       )}
 
-      {/* Threat alert badge when the giant spider notices and hunts the player */}
-      {!hudHidden && combat.spiderAggroed && (
+      {/* Enemy health bar when the giant spider is engaged or wounded */}
+      {!hudHidden && showSpiderBar && (
+        <div
+          className="pointer-events-none fixed top-4 left-1/2 w-72 -translate-x-1/2 animate-in fade-in slide-in-from-top-2 duration-150"
+          role="status"
+          aria-live="polite"
+        >
+          <Item
+            variant="outline"
+            size="xs"
+            className="bg-card/85 shadow-lg backdrop-blur-md"
+          >
+            <ItemMedia variant="icon">
+              {combat.hitMarkerIntensity > 0.15 ? (
+                <Swords className="text-primary" />
+              ) : (
+                <TriangleAlert className="text-destructive" />
+              )}
+            </ItemMedia>
+            <ItemContent>
+              <Progress value={spiderHpPercent} className="gap-1.5">
+                <ProgressLabel className="text-xs">
+                  {combat.spiderName}
+                </ProgressLabel>
+                <ProgressValue className="text-xs">
+                  {() => `${combat.spiderHp} / ${combat.spiderMaxHp}`}
+                </ProgressValue>
+              </Progress>
+              {combat.hitFlashIntensity > 0.2 ? (
+                <div className="pt-0.5 text-[11px] text-destructive">
+                  Struck you (-{combat.lastDamage} HP)
+                </div>
+              ) : combat.hitMarkerIntensity > 0.15 ? (
+                <div className="pt-0.5 text-[11px] text-primary">
+                  Sword hit (-{combat.lastDealtDamage} HP)
+                </div>
+              ) : null}
+            </ItemContent>
+          </Item>
+        </div>
+      )}
+
+      {/* Victory badge once the giant dungeon spider is slain */}
+      {!hudHidden && combat.spiderDead && (
         <div
           className="pointer-events-none fixed top-5 left-1/2 -translate-x-1/2 animate-in fade-in slide-in-from-top-2 duration-150"
           role="status"
           aria-live="polite"
         >
-          <Badge variant="destructive" className="backdrop-blur-md">
-            <TriangleAlert data-icon="inline-start" />
-            {combat.hitFlashIntensity > 0.2
-              ? `Struck by ${combat.spiderName}! (-${combat.lastDamage} HP)`
-              : `${combat.spiderName} Spotted You`}
+          <Badge variant="secondary" className="bg-card/85 backdrop-blur-md">
+            <Skull data-icon="inline-start" />
+            {combat.spiderName} Slain
           </Badge>
         </div>
       )}
@@ -161,6 +224,13 @@ export function DungeonHud() {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Kbd>Mouse</Kbd>
               <span>Look</span>
+            </div>
+
+            <Separator orientation="vertical" className="h-3.5" />
+
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Kbd>LMB</Kbd>
+              <span>Attack</span>
             </div>
 
             <Separator orientation="vertical" className="h-3.5" />

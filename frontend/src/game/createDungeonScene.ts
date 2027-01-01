@@ -20,13 +20,22 @@ import { Scene } from "@babylonjs/core/scene";
 import { CursorService } from "../../bindings/changeme";
 import { createDungeonSpider } from "@/game/createDungeonSpider";
 import { createDungeonTorches } from "@/game/createDungeonTorches";
+import { createFirstPersonSword } from "@/game/createFirstPersonSword";
 import { createDungeonNavMesh } from "@/game/dungeonNavMesh";
+import {
+  requestPlayerAttack,
+  resetPlayerEcsState,
+  stepDungeonEcs,
+  triggerPlayerStagger,
+} from "@/game/ecs/systems";
+import { createDungeonEcsWorld, type DungeonEntity } from "@/game/ecs/world";
 import { createInputManager } from "@/game/inputManager";
 import { createDungeonPhysicsWorld } from "@/game/physicsWorld";
 import {
   DUNGEON_CONFIG,
   formatKeyCode,
   GIANT_SPIDER_CONFIG,
+  MELEE_CONFIG,
   PLAYER_CONFIG,
 } from "@/game/schemas";
 import {
@@ -459,13 +468,105 @@ export function createDungeonScene(
   let hitShakeTimer = 0;
   let appliedRecoilPitch = 0;
   let hitFlashIntensity = 0;
+  let hitMarkerIntensity = 0;
   let inspectorHandle: InspectorHandle | null = null;
   let inspectorLoading = false;
+
+  // Create first-person armored right hand + broadsword attached to camera
+  const firstPersonSword = createFirstPersonSword(scene, camera);
+
+  // Create Miniplex ECS world & register core gameplay entities (player, spider, door)
+  const ecsWorld = createDungeonEcsWorld();
+  const playerEntity: DungeonEntity = ecsWorld.add({
+    id: "player",
+    kind: "player",
+    transform: {
+      x: playerSpawn.x,
+      y: PLAYER_CONFIG.eyeHeight,
+      z: playerSpawn.z,
+      yaw: 0,
+      pitch: 0,
+    },
+    velocity: {
+      x: 0,
+      y: 0,
+      z: 0,
+      speed: 0,
+      strafeInput: 0,
+      forwardInput: 0,
+      lookDeltaX: 0,
+      lookDeltaY: 0,
+    },
+    playerState: {
+      state: "idle",
+      stateTime: 0,
+      stillnessTime: 0,
+      inspectProgress: 0,
+      inspectCooldown: 0,
+      inspectBlend: 0,
+      staggerTimer: 0,
+      walkCycle: 0,
+      walkBlend: 0,
+      swayX: 0,
+      swayY: 0,
+      strafeBank: 0,
+    },
+    health: {
+      hp: PLAYER_CONFIG.maxHp,
+      maxHp: PLAYER_CONFIG.maxHp,
+    },
+    viewmodel: {
+      rig: firstPersonSword,
+    },
+    meleeAttack: {
+      active: false,
+      variantIndex: 0,
+      variant: MELEE_CONFIG.moves[0].variant,
+      progress: 0,
+      hitChecked: false,
+      queuedNext: false,
+      comboResetTimer: 0,
+      nextComboIndex: 0,
+    },
+  });
+
+  const doorEntity: DungeonEntity = ecsWorld.add({
+    id: "dungeon_door_main",
+    kind: "door",
+    transform: { x: 0, y: 0, z: doorwayZ, yaw: 0, pitch: 0 },
+    interactable: { kind: "door", open: false, animating: false },
+  });
+
+  const spiderEntity: DungeonEntity = ecsWorld.add({
+    id: GIANT_SPIDER_CONFIG.id,
+    kind: "enemy",
+    transform: {
+      x: GIANT_SPIDER_CONFIG.spawn.x,
+      y: GIANT_SPIDER_CONFIG.spawn.y,
+      z: GIANT_SPIDER_CONFIG.spawn.z,
+      yaw: Math.PI,
+      pitch: 0,
+    },
+    health: {
+      hp: GIANT_SPIDER_CONFIG.maxHp,
+      maxHp: GIANT_SPIDER_CONFIG.maxHp,
+    },
+    enemyAI: {
+      enemyId: GIANT_SPIDER_CONFIG.id,
+      aiState: "idle",
+      aggroed: false,
+    },
+  });
+
+  useGameStore.getState().setEcsEntities(ecsWorld.entities.length);
 
   const dungeonSpider = createDungeonSpider(
     scene,
     {
       onAggroChange: (aggro) => {
+        if (spiderEntity.enemyAI) {
+          spiderEntity.enemyAI.aggroed = aggro;
+        }
         useGameStore.getState().setSpiderAggro(aggro);
       },
       onPathNodesChange: (count) => {
@@ -479,6 +580,10 @@ export function createDungeonScene(
         );
         hitShakeTimer = HIT_SHAKE_DURATION;
         hitFlashIntensity = 1.0;
+        if (playerEntity.health) {
+          playerEntity.health.hp = Math.max(0, playerEntity.health.hp - damage);
+        }
+        triggerPlayerStagger(playerEntity);
         useGameStore.getState().recordPlayerHit(damage);
       },
     },
@@ -526,6 +631,10 @@ export function createDungeonScene(
       -MAX_CAMERA_PITCH,
       Math.min(MAX_CAMERA_PITCH, camera.rotation.x + dy * sens),
     );
+    if (playerEntity.velocity) {
+      playerEntity.velocity.lookDeltaX += dx;
+      playerEntity.velocity.lookDeltaY += dy;
+    }
   };
 
   const tryRequestBrowserPointerLock = () => {
@@ -681,6 +790,7 @@ export function createDungeonScene(
     knockbackVelocity.setAll(0);
     hitShakeTimer = 0;
     hitFlashIntensity = 0;
+    hitMarkerIntensity = 0;
     appliedRecoilPitch = 0;
     doorTargetOpen = false;
     doorAnimProgress = 0;
@@ -702,6 +812,17 @@ export function createDungeonScene(
     camera.rotation.z = 0;
     physicsWorld.resetPlayerPosition(playerSpawn);
     dungeonSpider.reset();
+    if (playerEntity.health) {
+      playerEntity.health.hp = PLAYER_CONFIG.maxHp;
+    }
+    if (spiderEntity.health) {
+      spiderEntity.health.hp = GIANT_SPIDER_CONFIG.maxHp;
+    }
+    if (spiderEntity.enemyAI) {
+      spiderEntity.enemyAI.aiState = "idle";
+      spiderEntity.enemyAI.aggroed = false;
+    }
+    resetPlayerEcsState(playerEntity);
     useGameStore.getState().resetCombatStats();
     setPausedState(false, true);
   };
@@ -772,10 +893,16 @@ export function createDungeonScene(
     applyLookDelta(dx, dy);
   };
 
-  const handleCanvasClick = () => {
-    if (!isPaused && inspectorHandle === null) {
-      canvas.focus({ preventScroll: true });
+  const handleCanvasPointerDown = (event: PointerEvent) => {
+    if (isPaused || disposed || inspectorHandle !== null) {
+      return;
+    }
+    canvas.focus({ preventScroll: true });
+    if (!nativeCursorLocked && document.pointerLockElement !== canvas) {
       requestCursorLock();
+    }
+    if (event.button === 0 && event.isPrimary) {
+      requestPlayerAttack(playerEntity);
     }
   };
 
@@ -835,7 +962,9 @@ export function createDungeonScene(
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("pagehide", handlePageHide);
   document.addEventListener("pointerlockchange", handlePointerLockChange);
-  canvas.addEventListener("click", handleCanvasClick);
+  canvas.addEventListener("pointerdown", handleCanvasPointerDown, {
+    capture: true,
+  });
 
   // Per-frame loop: Havok PhysicsCharacterController + knockback + Recast spider AI + door animation
   let elapsed = 0;
@@ -861,6 +990,8 @@ export function createDungeonScene(
     }
 
     // Step player movement + spider knockback via Havok PhysicsCharacterController
+    const prevCamX = camera.position.x;
+    const prevCamZ = camera.position.z;
     if (!isPaused) {
       if (physicsWorld.isReady()) {
         const nextEyePos = physicsWorld.stepPlayer(
@@ -888,6 +1019,69 @@ export function createDungeonScene(
           knockbackVelocity.setAll(0);
         }
       }
+    }
+
+    // Sync player, door, and spider components into Miniplex ECS and run ECS systems
+    if (!isPaused && inspectorHandle === null) {
+      const actualVx = dt > 0 ? (camera.position.x - prevCamX) / dt : 0;
+      const actualVz = dt > 0 ? (camera.position.z - prevCamZ) / dt : 0;
+      if (playerEntity.transform) {
+        playerEntity.transform.x = camera.position.x;
+        playerEntity.transform.y = camera.position.y;
+        playerEntity.transform.z = camera.position.z;
+        playerEntity.transform.yaw = camera.rotation.y;
+        playerEntity.transform.pitch = camera.rotation.x;
+      }
+      if (playerEntity.velocity) {
+        playerEntity.velocity.x = actualVx;
+        playerEntity.velocity.z = actualVz;
+        playerEntity.velocity.speed = Math.hypot(actualVx, actualVz);
+        playerEntity.velocity.forwardInput = forwardInput;
+        playerEntity.velocity.strafeInput = strafeInput;
+      }
+      if (doorEntity.interactable) {
+        doorEntity.interactable.open = doorTargetOpen;
+        doorEntity.interactable.animating = doorIsAnimating;
+      }
+      if (spiderEntity.enemyAI && spiderEntity.transform) {
+        const sp = dungeonSpider.getPosition();
+        spiderEntity.transform.x = sp.x;
+        spiderEntity.transform.y = sp.y;
+        spiderEntity.transform.z = sp.z;
+        spiderEntity.enemyAI.aiState = dungeonSpider.getState();
+        if (spiderEntity.health) {
+          spiderEntity.health.hp = dungeonSpider.getHp();
+        }
+      }
+      stepDungeonEcs(ecsWorld, dt, elapsed, {
+        doorOpen: doorAnimProgress > 0.35,
+        onEnemyMeleeHit: ({
+          enemyEntity,
+          move,
+          knockbackDirX,
+          knockbackDirZ,
+        }) => {
+          if (enemyEntity.id === GIANT_SPIDER_CONFIG.id) {
+            const result = dungeonSpider.takeDamage(
+              move.damage,
+              new Vector3(knockbackDirX, 0, knockbackDirZ),
+              move.knockback,
+            );
+            if (result.dealt > 0) {
+              hitMarkerIntensity = 1.0;
+              if (spiderEntity.health) {
+                spiderEntity.health.hp = result.hp;
+              }
+              if (spiderEntity.enemyAI) {
+                spiderEntity.enemyAI.aiState = dungeonSpider.getState();
+              }
+              useGameStore
+                .getState()
+                .recordEnemyHit(result.dealt, result.hp, result.dead);
+            }
+          }
+        },
+      });
     }
 
     // Brief camera impact roll shake + spring-back pitch recoil when struck by the spider
@@ -919,6 +1113,14 @@ export function createDungeonScene(
     if (!isPaused && hitFlashIntensity > 0) {
       hitFlashIntensity = Math.max(0, hitFlashIntensity - dt * 2.4);
       useGameStore.getState().setHitFlashIntensity(hitFlashIntensity);
+    }
+
+    if (!isPaused && hitMarkerIntensity > 0) {
+      hitMarkerIntensity = Math.max(
+        0,
+        hitMarkerIntensity - dt / MELEE_CONFIG.hitMarkerDurationSec,
+      );
+      useGameStore.getState().setHitMarkerIntensity(hitMarkerIntensity);
     }
 
     // Animate door swing smoothly with cubic ease-in-out (frozen while paused)
@@ -1025,6 +1227,8 @@ export function createDungeonScene(
     input.dispose();
     inspectorHandle?.dispose();
     inspectorHandle = null;
+    ecsWorld.clear();
+    firstPersonSword.dispose();
     dungeonTorches.dispose();
     dungeonSpider.dispose();
     navMesh.dispose();
@@ -1040,7 +1244,9 @@ export function createDungeonScene(
     window.removeEventListener("blur", handleWindowBlur);
     window.removeEventListener("pagehide", handlePageHide);
     document.removeEventListener("pointerlockchange", handlePointerLockChange);
-    canvas.removeEventListener("click", handleCanvasClick);
+    canvas.removeEventListener("pointerdown", handleCanvasPointerDown, {
+      capture: true,
+    });
     releaseCursorLock();
   });
 

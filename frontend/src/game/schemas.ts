@@ -65,6 +65,56 @@ export const InputActionSchema = z.enum([
   "toggleInspector",
 ]);
 
+export const PlayerStateSchema = z.enum([
+  "idle",
+  "walking",
+  "inspecting",
+  "attacking",
+  "staggered",
+]);
+
+export const SwordAttackVariantSchema = z.enum([
+  "slash_right",
+  "slash_left",
+  "overhead_chop",
+]);
+
+export const SwordAttackMoveSchema = z.object({
+  variant: SwordAttackVariantSchema,
+  label: z.string().min(1),
+  durationSec: z.number().positive(),
+  hitPoint: z.number().min(0.1).max(0.9),
+  damage: z.number().int().positive(),
+  knockback: z.number().nonnegative(),
+  reach: z.number().positive(),
+  arcCos: z.number().min(-1).max(1),
+});
+
+export const MeleeConfigSchema = z.object({
+  comboResetSec: z.number().positive(),
+  queueThreshold: z.number().min(0.1).max(0.95),
+  hitMarkerDurationSec: z.number().positive(),
+  moves: z.tuple([
+    SwordAttackMoveSchema,
+    SwordAttackMoveSchema,
+    SwordAttackMoveSchema,
+  ]),
+});
+
+export const ViewmodelConfigSchema = z.object({
+  basePosition: Vec3Schema,
+  baseRotation: Vec3Schema,
+  scale: z.number().positive(),
+  inspectIdleDelaySec: z.number().positive(),
+  inspectDurationSec: z.number().positive(),
+  inspectRepeatCooldownSec: z.number().positive(),
+  staggerDurationSec: z.number().positive(),
+  walkBobFrequency: z.number().positive(),
+  walkBobAmpX: z.number().nonnegative(),
+  walkBobAmpY: z.number().nonnegative(),
+  walkBobAmpZ: z.number().nonnegative(),
+});
+
 export const KeybindingCodesSchema = z.array(z.string().min(1)).min(1);
 
 export const KeybindingsSchema = z.object({
@@ -84,6 +134,11 @@ export type DungeonConfig = z.infer<typeof DungeonConfigSchema>;
 export type GameSettings = z.infer<typeof GameSettingsSchema>;
 export type InputAction = z.infer<typeof InputActionSchema>;
 export type Keybindings = z.infer<typeof KeybindingsSchema>;
+export type PlayerState = z.infer<typeof PlayerStateSchema>;
+export type SwordAttackVariant = z.infer<typeof SwordAttackVariantSchema>;
+export type SwordAttackMove = z.infer<typeof SwordAttackMoveSchema>;
+export type MeleeConfig = z.infer<typeof MeleeConfigSchema>;
+export type ViewmodelConfig = z.infer<typeof ViewmodelConfigSchema>;
 
 /**
  * Validated static RPG and dungeon configuration parsed once at startup via Zod v4.
@@ -141,6 +196,58 @@ export const DEFAULT_KEYBINDINGS: Keybindings = KeybindingsSchema.parse({
   interact: ["KeyE"],
   pause: ["Escape"],
   toggleInspector: ["F1"],
+});
+
+export const VIEWMODEL_CONFIG: ViewmodelConfig = ViewmodelConfigSchema.parse({
+  basePosition: { x: 0.3, y: -0.25, z: 0.68 },
+  baseRotation: { x: 0.28, y: -0.22, z: 0.16 },
+  scale: 0.78,
+  inspectIdleDelaySec: 2.5,
+  inspectDurationSec: 4.8,
+  inspectRepeatCooldownSec: 5.5,
+  staggerDurationSec: 0.36,
+  walkBobFrequency: 9.2,
+  walkBobAmpX: 0.03,
+  walkBobAmpY: 0.026,
+  walkBobAmpZ: 0.02,
+});
+
+export const MELEE_CONFIG: MeleeConfig = MeleeConfigSchema.parse({
+  comboResetSec: 1.25,
+  queueThreshold: 0.45,
+  hitMarkerDurationSec: 0.22,
+  moves: [
+    {
+      variant: "slash_right",
+      label: "Diagonal Slash",
+      durationSec: 0.46,
+      hitPoint: 0.36,
+      damage: 20,
+      knockback: 4.8,
+      reach: 3.1,
+      arcCos: 0.42,
+    },
+    {
+      variant: "slash_left",
+      label: "Backhand Sweep",
+      durationSec: 0.48,
+      hitPoint: 0.38,
+      damage: 24,
+      knockback: 5.4,
+      reach: 3.25,
+      arcCos: 0.34,
+    },
+    {
+      variant: "overhead_chop",
+      label: "Overhead Cleave",
+      durationSec: 0.58,
+      hitPoint: 0.44,
+      damage: 36,
+      knockback: 8.2,
+      reach: 3.45,
+      arcCos: 0.5,
+    },
+  ],
 });
 
 /**
