@@ -115,9 +115,13 @@ export function CharacterWindowContent() {
           </CardHeader>
           <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1" data-stat-bar="hp">
-              <Progress value={hpPct} className="gap-1.5">
+              <Progress
+                value={hpPct}
+                className="gap-1.5"
+                indicatorClassName="bg-stat-hp"
+              >
                 <ProgressLabel className="flex items-center gap-1.5 text-xs">
-                  <Heart className="size-3.5 text-destructive" />
+                  <Heart className="size-3.5 text-stat-hp" />
                   <span>HP</span>
                 </ProgressLabel>
                 <ProgressValue className="font-mono text-xs tabular-nums">
@@ -127,9 +131,13 @@ export function CharacterWindowContent() {
             </div>
 
             <div className="flex flex-col gap-1" data-stat-bar="mp">
-              <Progress value={mpPct} className="gap-1.5">
+              <Progress
+                value={mpPct}
+                className="gap-1.5"
+                indicatorClassName="bg-stat-mp"
+              >
                 <ProgressLabel className="flex items-center gap-1.5 text-xs">
-                  <Droplets className="size-3.5 text-primary" />
+                  <Droplets className="size-3.5 text-stat-mp" />
                   <span>MP</span>
                 </ProgressLabel>
                 <ProgressValue className="font-mono text-xs tabular-nums">
@@ -139,9 +147,13 @@ export function CharacterWindowContent() {
             </div>
 
             <div className="flex flex-col gap-1" data-stat-bar="stamina">
-              <Progress value={staminaPct} className="gap-1.5">
+              <Progress
+                value={staminaPct}
+                className="gap-1.5"
+                indicatorClassName="bg-stat-stamina"
+              >
                 <ProgressLabel className="flex items-center gap-1.5 text-xs">
-                  <Zap className="size-3.5 text-primary" />
+                  <Zap className="size-3.5 text-stat-stamina" />
                   <span>Stamina</span>
                 </ProgressLabel>
                 <ProgressValue className="font-mono text-xs tabular-nums">
@@ -151,9 +163,13 @@ export function CharacterWindowContent() {
             </div>
 
             <div className="flex flex-col gap-1" data-stat-bar="xp">
-              <Progress value={xpPct} className="gap-1.5">
+              <Progress
+                value={xpPct}
+                className="gap-1.5"
+                indicatorClassName="bg-stat-xp"
+              >
                 <ProgressLabel className="flex items-center gap-1.5 text-xs">
-                  <TrendingUp className="size-3.5 text-primary" />
+                  <TrendingUp className="size-3.5 text-stat-xp" />
                   <span>XP</span>
                 </ProgressLabel>
                 <ProgressValue className="font-mono text-xs tabular-nums">

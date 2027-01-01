@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import {
   DoorClosed,
   DoorOpen,
+  Droplets,
   Heart,
   LoaderCircle,
   PackageCheck,
@@ -11,6 +12,7 @@ import {
   Sparkles,
   Swords,
   TriangleAlert,
+  Zap,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -22,14 +24,13 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Progress,
   ProgressLabel,
   ProgressValue,
 } from "@/components/ui/progress";
-import { Separator } from "@/components/ui/separator";
-import { formatKeyCode, ITEM_CATALOG } from "@/game/schemas";
+import { ITEM_CATALOG } from "@/game/schemas";
 import { useGameStore } from "@/store/gameStore";
 
 export function DungeonHud() {
@@ -40,7 +41,7 @@ export function DungeonHud() {
   const prompt = useGameStore((s) => s.prompt);
   const combat = useGameStore((s) => s.combat);
   const player = useGameStore((s) => s.player);
-  const keybindings = useGameStore((s) => s.keybindings);
+  const characterBase = useGameStore((s) => s.characterBase);
   const pickupNotice = useGameStore((s) => s.pickupNotice);
   const clearPickupNotice = useGameStore((s) => s.clearPickupNotice);
   const levelUpNotice = useGameStore((s) => s.levelUpNotice);
@@ -67,7 +68,16 @@ export function DungeonHud() {
   }, [levelUpNotice, clearLevelUpNotice]);
 
   const hudHidden = paused || inventoryOpen || characterOpen || inspectorOpen;
-  const hpPercent = Math.round((player.hp / player.maxHp) * 100);
+  const hp = Math.round(characterBase.hp);
+  const maxHp = Math.round(characterBase.maxHp);
+  const mp = Math.round(characterBase.mp);
+  const maxMp = Math.round(characterBase.maxMp);
+  const stamina = Math.round(characterBase.stamina);
+  const maxStamina = Math.round(characterBase.maxStamina);
+
+  const hpPercent = Math.round((hp / Math.max(1, maxHp)) * 100);
+  const mpPercent = Math.round((mp / Math.max(1, maxMp)) * 100);
+  const staminaPercent = Math.round((stamina / Math.max(1, maxStamina)) * 100);
   const spiderHpPercent = Math.round(
     (combat.spiderHp / Math.max(1, combat.spiderMaxHp)) * 100,
   );
@@ -75,15 +85,6 @@ export function DungeonHud() {
     !combat.spiderDead &&
     (combat.spiderAggroed || combat.spiderHp < combat.spiderMaxHp);
   const stanceDisplay = combat.activeAttackLabel ?? player.state;
-  const moveForwardKey = formatKeyCode(keybindings.moveForward[0] ?? "KeyW");
-  const moveLeftKey = formatKeyCode(keybindings.moveLeft[0] ?? "KeyA");
-  const moveBackKey = formatKeyCode(keybindings.moveBackward[0] ?? "KeyS");
-  const moveRightKey = formatKeyCode(keybindings.moveRight[0] ?? "KeyD");
-  const interactKey = formatKeyCode(keybindings.interact[0] ?? "KeyE");
-  const inventoryKey = formatKeyCode(keybindings.toggleInventory[0] ?? "KeyI");
-  const characterKey = formatKeyCode(keybindings.toggleCharacter[0] ?? "KeyC");
-  const pauseKey = formatKeyCode(keybindings.pause[0] ?? "Escape");
-  const inspectorKey = formatKeyCode(keybindings.toggleInspector[0] ?? "F1");
   const pickupDef = pickupNotice ? ITEM_CATALOG[pickupNotice.itemId] : null;
 
   return (
@@ -122,35 +123,77 @@ export function DungeonHud() {
         </div>
       )}
 
-      {/* Player RPG vitality card (Zustand + Zod configured HP + Miniplex ECS stance) */}
+      {/* Bottom-left Player Vitals HUD: HP (red), MP (blue), Stamina (amber) + Stance */}
       {!hudHidden && (
         <div
-          className="pointer-events-none fixed top-4 left-4 w-56"
+          className="pointer-events-none fixed bottom-4 left-4 w-64"
           aria-label="Player vitality"
+          data-hud-vitals
         >
           <Item
             variant="outline"
-            size="xs"
-            className="bg-card/80 shadow-md backdrop-blur-md"
+            size="sm"
+            className="bg-card/80 shadow-lg backdrop-blur-md"
           >
-            <ItemMedia variant="icon">
-              <Heart className="text-destructive" />
-            </ItemMedia>
-            <ItemContent>
-              <Progress value={hpPercent} className="gap-1.5">
-                <ProgressLabel className="text-xs">Health</ProgressLabel>
-                <ProgressValue className="text-xs">
-                  {() => `${player.hp} / ${player.maxHp}`}
-                </ProgressValue>
-              </Progress>
-              <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted-foreground">
-                <span>Stance</span>
+            <ItemContent className="gap-2">
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span className="font-medium text-foreground/85">
+                  Lv.{characterBase.level}
+                </span>
                 <span className="flex items-center gap-1 capitalize text-foreground/85">
                   {player.state === "defending" && (
                     <Shield className="size-3 text-primary" />
                   )}
                   {stanceDisplay}
                 </span>
+              </div>
+
+              <div data-hud-bar="hp">
+                <Progress
+                  value={hpPercent}
+                  className="gap-1"
+                  indicatorClassName="bg-stat-hp"
+                >
+                  <ProgressLabel className="flex items-center gap-1.5 text-xs">
+                    <Heart className="size-3.5 text-stat-hp" />
+                    <span>HP</span>
+                  </ProgressLabel>
+                  <ProgressValue className="font-mono text-xs tabular-nums">
+                    {() => `${hp} / ${maxHp}`}
+                  </ProgressValue>
+                </Progress>
+              </div>
+
+              <div data-hud-bar="mp">
+                <Progress
+                  value={mpPercent}
+                  className="gap-1"
+                  indicatorClassName="bg-stat-mp"
+                >
+                  <ProgressLabel className="flex items-center gap-1.5 text-xs">
+                    <Droplets className="size-3.5 text-stat-mp" />
+                    <span>MP</span>
+                  </ProgressLabel>
+                  <ProgressValue className="font-mono text-xs tabular-nums">
+                    {() => `${mp} / ${maxMp}`}
+                  </ProgressValue>
+                </Progress>
+              </div>
+
+              <div data-hud-bar="stamina">
+                <Progress
+                  value={staminaPercent}
+                  className="gap-1"
+                  indicatorClassName="bg-stat-stamina"
+                >
+                  <ProgressLabel className="flex items-center gap-1.5 text-xs">
+                    <Zap className="size-3.5 text-stat-stamina" />
+                    <span>Stamina</span>
+                  </ProgressLabel>
+                  <ProgressValue className="font-mono text-xs tabular-nums">
+                    {() => `${stamina} / ${maxStamina}`}
+                  </ProgressValue>
+                </Progress>
               </div>
             </ItemContent>
           </Item>
@@ -179,7 +222,11 @@ export function DungeonHud() {
               )}
             </ItemMedia>
             <ItemContent>
-              <Progress value={spiderHpPercent} className="gap-1.5">
+              <Progress
+                value={spiderHpPercent}
+                className="gap-1.5"
+                indicatorClassName="bg-stat-hp"
+              >
                 <ProgressLabel className="text-xs">
                   {combat.spiderName}
                 </ProgressLabel>
@@ -245,7 +292,10 @@ export function DungeonHud() {
           role="status"
           aria-live="polite"
         >
-          <Badge variant="secondary" className="gap-1.5 bg-card/85 px-2.5 py-1 backdrop-blur-md">
+          <Badge
+            variant="secondary"
+            className="gap-1.5 bg-card/85 px-2.5 py-1 backdrop-blur-md"
+          >
             {pickupDef?.iconPath ? (
               <img
                 src={pickupDef.iconPath}
@@ -265,7 +315,7 @@ export function DungeonHud() {
       {/* Contextual interaction prompt when approaching the dungeon door or focused loot */}
       {!hudHidden && prompt.visible && (
         <div
-          className="pointer-events-none fixed bottom-16 left-1/2 w-max max-w-sm -translate-x-1/2 animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className="pointer-events-none fixed bottom-10 left-1/2 w-max max-w-sm -translate-x-1/2 animate-in fade-in slide-in-from-bottom-2 duration-150"
           role="status"
           aria-live="polite"
         >
@@ -303,88 +353,6 @@ export function DungeonHud() {
                 </div>
               )}
             </ItemActions>
-          </Item>
-        </div>
-      )}
-
-      {/* Persistent controls prompt bar */}
-      {!hudHidden && (
-        <div
-          className="pointer-events-none fixed bottom-4 left-4 w-max"
-          aria-hidden="true"
-        >
-          <Item
-            variant="outline"
-            size="xs"
-            className="flex-nowrap bg-card/75 backdrop-blur-md"
-          >
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>Mouse</Kbd>
-              <span>Look</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>LMB</Kbd>
-              <span>Attack</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>RMB</Kbd>
-              <span>Defend</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <KbdGroup>
-                <Kbd>{moveForwardKey}</Kbd>
-                <Kbd>{moveLeftKey}</Kbd>
-                <Kbd>{moveBackKey}</Kbd>
-                <Kbd>{moveRightKey}</Kbd>
-              </KbdGroup>
-              <span>/</span>
-              <Kbd>Arrows</Kbd>
-              <span>Move</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>{interactKey}</Kbd>
-              <span>Interact</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>{inventoryKey}</Kbd>
-              <span>Inventory</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>{characterKey}</Kbd>
-              <span>Character</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>{pauseKey}</Kbd>
-              <span>Pause</span>
-            </div>
-
-            <Separator orientation="vertical" className="h-3.5" />
-
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Kbd>{inspectorKey}</Kbd>
-              <span>Inspector</span>
-            </div>
           </Item>
         </div>
       )}
