@@ -3,6 +3,8 @@ import {
   DoorOpen,
   Heart,
   LoaderCircle,
+  Shield,
+  ShieldCheck,
   Skull,
   Swords,
   TriangleAlert,
@@ -54,11 +56,20 @@ export function DungeonHud() {
 
   return (
     <>
-      {/* Subtle crimson edge flash when struck by the dungeon spider */}
+      {/* Subtle crimson edge flash when struck unguarded */}
       {combat.hitFlashIntensity > 0 && (
         <div
           className="pointer-events-none fixed inset-0 bg-destructive/20 ring-8 ring-destructive/50 ring-inset transition-opacity duration-75"
           style={{ opacity: combat.hitFlashIntensity }}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Subtle defensive guard edge flash when blocking a spider strike */}
+      {combat.blockFlashIntensity > 0 && (
+        <div
+          className="pointer-events-none fixed inset-0 bg-primary/15 ring-8 ring-primary/45 ring-inset transition-opacity duration-75"
+          style={{ opacity: combat.blockFlashIntensity }}
           aria-hidden="true"
         />
       )}
@@ -102,7 +113,10 @@ export function DungeonHud() {
               </Progress>
               <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted-foreground">
                 <span>Stance</span>
-                <span className="capitalize text-foreground/85">
+                <span className="flex items-center gap-1 capitalize text-foreground/85">
+                  {player.state === "defending" && (
+                    <Shield className="size-3 text-primary" />
+                  )}
                   {stanceDisplay}
                 </span>
               </div>
@@ -124,7 +138,9 @@ export function DungeonHud() {
             className="bg-card/85 shadow-lg backdrop-blur-md"
           >
             <ItemMedia variant="icon">
-              {combat.hitMarkerIntensity > 0.15 ? (
+              {combat.blockFlashIntensity > 0.15 ? (
+                <ShieldCheck className="text-primary" />
+              ) : combat.hitMarkerIntensity > 0.15 ? (
                 <Swords className="text-primary" />
               ) : (
                 <TriangleAlert className="text-destructive" />
@@ -139,7 +155,12 @@ export function DungeonHud() {
                   {() => `${combat.spiderHp} / ${combat.spiderMaxHp}`}
                 </ProgressValue>
               </Progress>
-              {combat.hitFlashIntensity > 0.2 ? (
+              {combat.blockFlashIntensity > 0.15 ? (
+                <div className="pt-0.5 text-[11px] text-primary">
+                  Blocked! (-{combat.lastDamage} HP, mitigated{" "}
+                  {combat.lastMitigatedDamage})
+                </div>
+              ) : combat.hitFlashIntensity > 0.2 ? (
                 <div className="pt-0.5 text-[11px] text-destructive">
                   Struck you (-{combat.lastDamage} HP)
                 </div>
@@ -231,6 +252,13 @@ export function DungeonHud() {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Kbd>LMB</Kbd>
               <span>Attack</span>
+            </div>
+
+            <Separator orientation="vertical" className="h-3.5" />
+
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Kbd>RMB</Kbd>
+              <span>Defend</span>
             </div>
 
             <Separator orientation="vertical" className="h-3.5" />

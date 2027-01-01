@@ -70,8 +70,17 @@ export const PlayerStateSchema = z.enum([
   "walking",
   "inspecting",
   "attacking",
+  "defending",
   "staggered",
 ]);
+
+export const DefendConfigSchema = z.object({
+  damageMultiplier: z.number().min(0).max(1),
+  knockbackMultiplier: z.number().min(0).max(1),
+  moveSpeedMultiplier: z.number().min(0.1).max(1),
+  blockImpactDurationSec: z.number().positive(),
+  blockFlashDurationSec: z.number().positive(),
+});
 
 export const SwordAttackVariantSchema = z.enum([
   "slash_right",
@@ -135,6 +144,7 @@ export type GameSettings = z.infer<typeof GameSettingsSchema>;
 export type InputAction = z.infer<typeof InputActionSchema>;
 export type Keybindings = z.infer<typeof KeybindingsSchema>;
 export type PlayerState = z.infer<typeof PlayerStateSchema>;
+export type DefendConfig = z.infer<typeof DefendConfigSchema>;
 export type SwordAttackVariant = z.infer<typeof SwordAttackVariantSchema>;
 export type SwordAttackMove = z.infer<typeof SwordAttackMoveSchema>;
 export type MeleeConfig = z.infer<typeof MeleeConfigSchema>;
@@ -210,6 +220,14 @@ export const VIEWMODEL_CONFIG: ViewmodelConfig = ViewmodelConfigSchema.parse({
   walkBobAmpX: 0.03,
   walkBobAmpY: 0.026,
   walkBobAmpZ: 0.02,
+});
+
+export const DEFEND_CONFIG: DefendConfig = DefendConfigSchema.parse({
+  damageMultiplier: 0.35,
+  knockbackMultiplier: 0.38,
+  moveSpeedMultiplier: 0.68,
+  blockImpactDurationSec: 0.24,
+  blockFlashDurationSec: 0.45,
 });
 
 export const MELEE_CONFIG: MeleeConfig = MeleeConfigSchema.parse({

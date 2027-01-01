@@ -1,5 +1,6 @@
 import type { DungeonEcsWorld, DungeonEntity } from "@/game/ecs/world";
 import {
+  DEFEND_CONFIG,
   DUNGEON_CONFIG,
   MELEE_CONFIG,
   VIEWMODEL_CONFIG,
@@ -115,8 +116,8 @@ export function requestPlayerAttack(playerEntity: DungeonEntity): boolean {
     return false;
   }
 
-  // Brief hit-stagger cannot be cancelled until recovery finishes
-  if (ps.staggerTimer > 0.08) {
+  // Brief hit-stagger or active defensive guard cannot be overridden by LMB
+  if (ps.staggerTimer > 0.08 || ps.defending) {
     return false;
   }
 
@@ -132,6 +133,62 @@ export function requestPlayerAttack(playerEntity: DungeonEntity): boolean {
     melee.comboResetTimer > 0 ? melee.nextComboIndex : 0;
   beginAttackComboStep(playerEntity, index);
   return true;
+}
+
+/**
+ * Sets whether the player is actively holding right-click sword defense.
+ */
+export function setPlayerDefending(
+  playerEntity: DungeonEntity,
+  defending: boolean,
+): void {
+  const ps = playerEntity.playerState;
+  if (!ps) {
+    return;
+  }
+  ps.defending = defending;
+  if (defending) {
+    ps.stillnessTime = 0;
+    ps.inspectProgress = 0;
+    ps.inspectCooldown = Math.max(ps.inspectCooldown, 2.0);
+
+    const melee = playerEntity.meleeAttack;
+    if (melee) {
+      melee.queuedNext = false;
+      // Allow responsive guard raise during attack recovery frames
+      if (melee.active && melee.progress >= 0.62) {
+        melee.active = false;
+        melee.progress = 0;
+        melee.hitChecked = false;
+        useGameStore.getState().setActiveAttackLabel(null);
+      }
+    }
+  }
+}
+
+/**
+ * Returns true if the player is currently holding their broadsword up to defend.
+ */
+export function isPlayerDefending(playerEntity: DungeonEntity): boolean {
+  const ps = playerEntity.playerState;
+  if (!ps || !ps.defending || ps.staggerTimer > 0) {
+    return false;
+  }
+  const melee = playerEntity.meleeAttack;
+  return !melee?.active || ps.state === "defending";
+}
+
+/**
+ * Triggers a crisp sword-block recoil pulse when the player absorbs an attack while defending.
+ */
+export function triggerPlayerBlockImpact(playerEntity: DungeonEntity): void {
+  const ps = playerEntity.playerState;
+  if (!ps) {
+    return;
+  }
+  ps.blockImpactTimer = DEFEND_CONFIG.blockImpactDurationSec;
+  ps.stillnessTime = 0;
+  ps.inspectProgress = 0;
 }
 
 /**
@@ -171,6 +228,9 @@ export function resetPlayerEcsState(playerEntity: DungeonEntity): void {
     ps.inspectProgress = 0;
     ps.inspectCooldown = 0;
     ps.inspectBlend = 0;
+    ps.defending = false;
+    ps.defendBlend = 0;
+    ps.blockImpactTimer = 0;
     ps.staggerTimer = 0;
     ps.walkCycle = 0;
     ps.walkBlend = 0;
@@ -216,6 +276,9 @@ export function playerStateSystem(world: DungeonEcsWorld, dt: number): void {
     if (ps.inspectCooldown > 0) {
       ps.inspectCooldown = Math.max(0, ps.inspectCooldown - dt);
     }
+    if (ps.blockImpactTimer > 0) {
+      ps.blockImpactTimer = Math.max(0, ps.blockImpactTimer - dt);
+    }
 
     if (melee && !melee.active && melee.comboResetTimer > 0) {
       melee.comboResetTimer = Math.max(0, melee.comboResetTimer - dt);
@@ -229,7 +292,13 @@ export function playerStateSystem(world: DungeonEcsWorld, dt: number): void {
     if (ps.staggerTimer > 0) {
       ps.staggerTimer = Math.max(0, ps.staggerTimer - dt);
       nextState =
-        ps.staggerTimer > 0 ? "staggered" : isMoving ? "walking" : "idle";
+        ps.staggerTimer > 0
+          ? "staggered"
+          : ps.defending
+            ? "defending"
+            : isMoving
+              ? "walking"
+              : "idle";
     } else if (melee?.active) {
       const move = MELEE_CONFIG.moves[melee.variantIndex];
       melee.progress += dt / move.durationSec;
@@ -237,7 +306,7 @@ export function playerStateSystem(world: DungeonEcsWorld, dt: number): void {
       ps.inspectProgress = 0;
 
       if (melee.progress >= 1) {
-        if (melee.queuedNext) {
+        if (melee.queuedNext && !ps.defending) {
           beginAttackComboStep(entity, melee.nextComboIndex);
           nextState = "attacking";
         } else {
@@ -246,11 +315,19 @@ export function playerStateSystem(world: DungeonEcsWorld, dt: number): void {
           melee.hitChecked = false;
           melee.comboResetTimer = MELEE_CONFIG.comboResetSec;
           useGameStore.getState().setActiveAttackLabel(null);
-          nextState = isMoving ? "walking" : "idle";
+          nextState = ps.defending
+            ? "defending"
+            : isMoving
+              ? "walking"
+              : "idle";
         }
       } else {
         nextState = "attacking";
       }
+    } else if (ps.defending) {
+      nextState = "defending";
+      ps.stillnessTime = 0;
+      ps.inspectProgress = 0;
     } else if (isMoving) {
       nextState = "walking";
       ps.stillnessTime = 0;
@@ -309,6 +386,13 @@ export function playerStateSystem(world: DungeonEcsWorld, dt: number): void {
       ps.inspectBlend,
       targetInspectBlend,
       dt * (targetInspectBlend > 0 ? 5.5 : 14.0),
+    );
+
+    const targetDefendBlend = ps.state === "defending" ? 1 : 0;
+    ps.defendBlend = lerp(
+      ps.defendBlend,
+      targetDefendBlend,
+      dt * (targetDefendBlend > 0 ? 15.0 : 11.5),
     );
 
     // Damped mouse-look inertial sway & strafe banking
@@ -559,9 +643,42 @@ function evaluateAttackPose(
 }
 
 /**
+ * Evaluates the close-in broadsword blocking guard pose + parry impact shudder
+ * when absorbing an enemy strike while holding right-click.
+ */
+function evaluateDefendPose(
+  defendBlend: number,
+  blockImpactTimer: number,
+  elapsed: number,
+): PoseOffset {
+  if (defendBlend <= 0.001 && blockImpactTimer <= 0) {
+    return ZERO_POSE;
+  }
+
+  const impactPulse =
+    blockImpactTimer > 0
+      ? Math.sin(
+          (blockImpactTimer / DEFEND_CONFIG.blockImpactDurationSec) * Math.PI,
+        )
+      : 0;
+
+  // Steady guarded breathing brace while holding the blade close across the chest
+  const braceBreath = Math.sin(elapsed * 2.6) * 0.003 * defendBlend;
+
+  return {
+    offsetX: -0.23 * defendBlend + impactPulse * 0.025,
+    offsetY: (0.05 + braceBreath) * defendBlend - impactPulse * 0.028,
+    offsetZ: -0.14 * defendBlend - impactPulse * 0.06,
+    rotX: -0.2 * defendBlend - impactPulse * 0.19,
+    rotY: 0.52 * defendBlend - impactPulse * 0.12,
+    rotZ: 0.88 * defendBlend + impactPulse * 0.14,
+  };
+}
+
+/**
  * Miniplex ECS System 3: Animates the first-person armored right hand & broadsword
  * based on the player's current ECS state (idle breath, figure-8 walk bob, sword
- * inspection choreography, 3-hit combo melee swings, mouse-look sway, and hit stagger).
+ * inspection choreography, close-in defend guard, 3-hit combo swings, sway, stagger).
  */
 export function viewmodelAnimationSystem(
   world: DungeonEcsWorld,
@@ -574,10 +691,10 @@ export function viewmodelAnimationSystem(
     const { rig } = entity.viewmodel;
     const melee = entity.meleeAttack;
 
-    const attackDamp = melee?.active ? 0.3 : 1.0;
+    const motionDamp = melee?.active ? 0.3 : lerp(1.0, 0.32, ps.defendBlend);
 
     // 1. Subtle calm idle breathing motion
-    const idleFactor = (1.0 - ps.walkBlend * 0.75) * attackDamp;
+    const idleFactor = (1.0 - ps.walkBlend * 0.75) * motionDamp;
     const breathY = Math.sin(elapsed * 2.1) * 0.007 * idleFactor;
     const breathX = Math.cos(elapsed * 1.05) * 0.004 * idleFactor;
     const breathRotZ = Math.sin(elapsed * 1.4) * 0.014 * idleFactor;
@@ -585,7 +702,7 @@ export function viewmodelAnimationSystem(
     // 2. Rhythmic figure-8 FPS walk bob & stride tilt while moving
     const bobSin = Math.sin(ps.walkCycle);
     const bobDouble = Math.cos(ps.walkCycle * 2.0);
-    const walkWeight = ps.walkBlend * attackDamp;
+    const walkWeight = ps.walkBlend * motionDamp;
     const walkX = bobSin * VIEWMODEL_CONFIG.walkBobAmpX * walkWeight;
     const walkY =
       (bobDouble * 0.5 - 0.5) * VIEWMODEL_CONFIG.walkBobAmpY * walkWeight;
@@ -599,12 +716,19 @@ export function viewmodelAnimationSystem(
     const insp = evaluateInspectPose(ps.inspectProgress);
     const ib = ps.inspectBlend;
 
-    // 4. Active 3-move broadsword attack animation
+    // 4. Close-in sword defending guard + block impact recoil
+    const def = evaluateDefendPose(
+      ps.defendBlend,
+      ps.blockImpactTimer,
+      elapsed,
+    );
+
+    // 5. Active 3-move broadsword attack animation
     const atk = melee?.active
       ? evaluateAttackPose(melee.variant, melee.progress)
       : ZERO_POSE;
 
-    // 5. Spider hit stagger recoil jolt
+    // 6. Spider hit stagger recoil jolt
     const staggerRatio =
       ps.staggerTimer > 0
         ? Math.sin(
@@ -619,17 +743,38 @@ export function viewmodelAnimationSystem(
 
     rig.applyPose({
       offsetX:
-        breathX + walkX + ps.swayX + insp.offsetX * ib + atk.offsetX + staggerX,
+        breathX +
+        walkX +
+        ps.swayX +
+        insp.offsetX * ib +
+        def.offsetX +
+        atk.offsetX +
+        staggerX,
       offsetY:
-        breathY + walkY + ps.swayY + insp.offsetY * ib + atk.offsetY + staggerY,
-      offsetZ: walkZ + insp.offsetZ * ib + atk.offsetZ + staggerZ,
-      rotX: walkRotX + ps.swayY * 1.4 + insp.rotX * ib + atk.rotX + staggerRotX,
-      rotY: walkRotY + ps.swayX * 1.8 + insp.rotY * ib + atk.rotY,
+        breathY +
+        walkY +
+        ps.swayY +
+        insp.offsetY * ib +
+        def.offsetY +
+        atk.offsetY +
+        staggerY,
+      offsetZ:
+        walkZ + insp.offsetZ * ib + def.offsetZ + atk.offsetZ + staggerZ,
+      rotX:
+        walkRotX +
+        ps.swayY * 1.4 +
+        insp.rotX * ib +
+        def.rotX +
+        atk.rotX +
+        staggerRotX,
+      rotY:
+        walkRotY + ps.swayX * 1.8 + insp.rotY * ib + def.rotY + atk.rotY,
       rotZ:
         breathRotZ +
         walkRotZ +
         ps.strafeBank +
         insp.rotZ * ib +
+        def.rotZ +
         atk.rotZ +
         staggerRotZ,
     });

@@ -30,6 +30,9 @@ export interface PlayerStateComponent {
   inspectProgress: number; // 0..1 along sword inspection choreography
   inspectCooldown: number;
   inspectBlend: number; // 0..1 smooth blend into/out of inspect pose
+  defending: boolean;
+  defendBlend: number; // 0..1 smooth blend into/out of close sword guard
+  blockImpactTimer: number;
   staggerTimer: number;
   walkCycle: number;
   walkBlend: number;

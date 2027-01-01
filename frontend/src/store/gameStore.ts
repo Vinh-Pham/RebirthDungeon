@@ -29,8 +29,11 @@ export interface CombatHudState {
   spiderMaxHp: number;
   spiderDead: boolean;
   hitFlashIntensity: number;
+  blockFlashIntensity: number;
   hitCount: number;
+  blockedCount: number;
   lastDamage: number;
+  lastMitigatedDamage: number;
   activeAttackLabel: string | null;
   hitMarkerIntensity: number;
   lastDealtDamage: number;
@@ -70,10 +73,12 @@ interface GameStoreState {
   setPrompt: (prompt: InteractionPromptState) => void;
   setSpiderAggro: (aggroed: boolean) => void;
   recordPlayerHit: (damage: number) => void;
+  recordPlayerBlockedHit: (damageTaken: number, rawDamage: number) => void;
   recordEnemyHit: (damage: number, remainingHp: number, dead: boolean) => void;
   setActiveAttackLabel: (label: string | null) => void;
   setHitMarkerIntensity: (intensity: number) => void;
   setHitFlashIntensity: (intensity: number) => void;
+  setBlockFlashIntensity: (intensity: number) => void;
   setPhysicsReady: (ready: boolean) => void;
   setNavMeshReady: (ready: boolean) => void;
   setNavMeshPathNodes: (count: number) => void;
@@ -99,8 +104,11 @@ const INITIAL_COMBAT: CombatHudState = {
   spiderMaxHp: GIANT_SPIDER_CONFIG.maxHp,
   spiderDead: false,
   hitFlashIntensity: 0,
+  blockFlashIntensity: 0,
   hitCount: 0,
+  blockedCount: 0,
   lastDamage: 0,
+  lastMitigatedDamage: 0,
   activeAttackLabel: null,
   hitMarkerIntensity: 0,
   lastDealtDamage: 0,
@@ -210,6 +218,15 @@ export const useGameStore = create<GameStoreState>()(
         state.player.hp = Math.max(0, state.player.hp - damage);
       }),
 
+    recordPlayerBlockedHit: (damageTaken, rawDamage) =>
+      set((state) => {
+        state.combat.blockedCount += 1;
+        state.combat.lastDamage = damageTaken;
+        state.combat.lastMitigatedDamage = Math.max(0, rawDamage - damageTaken);
+        state.combat.blockFlashIntensity = 1.0;
+        state.player.hp = Math.max(0, state.player.hp - damageTaken);
+      }),
+
     recordEnemyHit: (damage, remainingHp, dead) =>
       set((state) => {
         state.combat.spiderHp = Math.max(0, remainingHp);
@@ -241,6 +258,14 @@ export const useGameStore = create<GameStoreState>()(
         const quantized = Math.round(intensity * 20) / 20;
         if (state.combat.hitFlashIntensity !== quantized) {
           state.combat.hitFlashIntensity = quantized;
+        }
+      }),
+
+    setBlockFlashIntensity: (intensity) =>
+      set((state) => {
+        const quantized = Math.round(intensity * 20) / 20;
+        if (state.combat.blockFlashIntensity !== quantized) {
+          state.combat.blockFlashIntensity = quantized;
         }
       }),
 

@@ -23,15 +23,19 @@ import { createDungeonTorches } from "@/game/createDungeonTorches";
 import { createFirstPersonSword } from "@/game/createFirstPersonSword";
 import { createDungeonNavMesh } from "@/game/dungeonNavMesh";
 import {
+  isPlayerDefending,
   requestPlayerAttack,
   resetPlayerEcsState,
+  setPlayerDefending,
   stepDungeonEcs,
+  triggerPlayerBlockImpact,
   triggerPlayerStagger,
 } from "@/game/ecs/systems";
 import { createDungeonEcsWorld, type DungeonEntity } from "@/game/ecs/world";
 import { createInputManager } from "@/game/inputManager";
 import { createDungeonPhysicsWorld } from "@/game/physicsWorld";
 import {
+  DEFEND_CONFIG,
   DUNGEON_CONFIG,
   formatKeyCode,
   GIANT_SPIDER_CONFIG,
@@ -468,6 +472,7 @@ export function createDungeonScene(
   let hitShakeTimer = 0;
   let appliedRecoilPitch = 0;
   let hitFlashIntensity = 0;
+  let blockFlashIntensity = 0;
   let hitMarkerIntensity = 0;
   let inspectorHandle: InspectorHandle | null = null;
   let inspectorLoading = false;
@@ -504,6 +509,9 @@ export function createDungeonScene(
       inspectProgress: 0,
       inspectCooldown: 0,
       inspectBlend: 0,
+      defending: false,
+      defendBlend: 0,
+      blockImpactTimer: 0,
       staggerTimer: 0,
       walkCycle: 0,
       walkBlend: 0,
@@ -573,18 +581,37 @@ export function createDungeonScene(
         useGameStore.getState().setNavMeshPathNodes(count);
       },
       onPlayerHit: (knockbackDir, damage) => {
+        const blocked = isPlayerDefending(playerEntity);
+        const effectiveDamage = blocked
+          ? Math.max(1, Math.round(damage * DEFEND_CONFIG.damageMultiplier))
+          : damage;
+        const knockbackScale = blocked ? DEFEND_CONFIG.knockbackMultiplier : 1;
+
         knockbackVelocity.set(
-          knockbackDir.x * GIANT_SPIDER_CONFIG.knockbackImpulse,
+          knockbackDir.x * GIANT_SPIDER_CONFIG.knockbackImpulse * knockbackScale,
           0,
-          knockbackDir.z * GIANT_SPIDER_CONFIG.knockbackImpulse,
+          knockbackDir.z * GIANT_SPIDER_CONFIG.knockbackImpulse * knockbackScale,
         );
-        hitShakeTimer = HIT_SHAKE_DURATION;
-        hitFlashIntensity = 1.0;
         if (playerEntity.health) {
-          playerEntity.health.hp = Math.max(0, playerEntity.health.hp - damage);
+          playerEntity.health.hp = Math.max(
+            0,
+            playerEntity.health.hp - effectiveDamage,
+          );
         }
-        triggerPlayerStagger(playerEntity);
-        useGameStore.getState().recordPlayerHit(damage);
+
+        if (blocked) {
+          hitShakeTimer = HIT_SHAKE_DURATION * 0.55;
+          blockFlashIntensity = 1.0;
+          triggerPlayerBlockImpact(playerEntity);
+          useGameStore
+            .getState()
+            .recordPlayerBlockedHit(effectiveDamage, damage);
+        } else {
+          hitShakeTimer = HIT_SHAKE_DURATION;
+          hitFlashIntensity = 1.0;
+          triggerPlayerStagger(playerEntity);
+          useGameStore.getState().recordPlayerHit(effectiveDamage);
+        }
       },
     },
     GIANT_SPIDER_CONFIG,
@@ -611,6 +638,7 @@ export function createDungeonScene(
 
   const clearMovementInput = () => {
     input.clearHeld();
+    setPlayerDefending(playerEntity, false);
     camera.cameraDirection.setAll(0);
     camera.cameraRotation.setAll(0);
   };
@@ -790,6 +818,7 @@ export function createDungeonScene(
     knockbackVelocity.setAll(0);
     hitShakeTimer = 0;
     hitFlashIntensity = 0;
+    blockFlashIntensity = 0;
     hitMarkerIntensity = 0;
     appliedRecoilPitch = 0;
     doorTargetOpen = false;
@@ -903,6 +932,24 @@ export function createDungeonScene(
     }
     if (event.button === 0 && event.isPrimary) {
       requestPlayerAttack(playerEntity);
+    } else if (event.button === 2) {
+      setPlayerDefending(playerEntity, true);
+    }
+  };
+
+  const handleWindowPointerUp = (event: PointerEvent) => {
+    if (event.button === 2) {
+      setPlayerDefending(playerEntity, false);
+    }
+  };
+
+  const handleWindowPointerCancel = () => {
+    setPlayerDefending(playerEntity, false);
+  };
+
+  const handleCanvasContextMenu = (event: MouseEvent) => {
+    if (!isPaused && inspectorHandle === null) {
+      event.preventDefault();
     }
   };
 
@@ -959,12 +1006,15 @@ export function createDungeonScene(
   });
 
   window.addEventListener("mousemove", handleMouseMove);
+  window.addEventListener("pointerup", handleWindowPointerUp);
+  window.addEventListener("pointercancel", handleWindowPointerCancel);
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("pagehide", handlePageHide);
   document.addEventListener("pointerlockchange", handlePointerLockChange);
   canvas.addEventListener("pointerdown", handleCanvasPointerDown, {
     capture: true,
   });
+  canvas.addEventListener("contextmenu", handleCanvasContextMenu);
 
   // Per-frame loop: Havok PhysicsCharacterController + knockback + Recast spider AI + door animation
   let elapsed = 0;
@@ -984,8 +1034,11 @@ export function createDungeonScene(
       const rawZ = cosY * forwardInput - sinY * strafeInput;
       const len = Math.hypot(rawX, rawZ);
       if (len > 0) {
-        wishX = (rawX / len) * PLAYER_CONFIG.moveSpeed;
-        wishZ = (rawZ / len) * PLAYER_CONFIG.moveSpeed;
+        const speedMult = isPlayerDefending(playerEntity)
+          ? DEFEND_CONFIG.moveSpeedMultiplier
+          : 1;
+        wishX = (rawX / len) * PLAYER_CONFIG.moveSpeed * speedMult;
+        wishZ = (rawZ / len) * PLAYER_CONFIG.moveSpeed * speedMult;
       }
     }
 
@@ -1115,6 +1168,14 @@ export function createDungeonScene(
       useGameStore.getState().setHitFlashIntensity(hitFlashIntensity);
     }
 
+    if (!isPaused && blockFlashIntensity > 0) {
+      blockFlashIntensity = Math.max(
+        0,
+        blockFlashIntensity - dt / DEFEND_CONFIG.blockFlashDurationSec,
+      );
+      useGameStore.getState().setBlockFlashIntensity(blockFlashIntensity);
+    }
+
     if (!isPaused && hitMarkerIntensity > 0) {
       hitMarkerIntensity = Math.max(
         0,
@@ -1241,12 +1302,15 @@ export function createDungeonScene(
       delete window.__rebirthRequestPause;
     }
     window.removeEventListener("mousemove", handleMouseMove);
+    window.removeEventListener("pointerup", handleWindowPointerUp);
+    window.removeEventListener("pointercancel", handleWindowPointerCancel);
     window.removeEventListener("blur", handleWindowBlur);
     window.removeEventListener("pagehide", handlePageHide);
     document.removeEventListener("pointerlockchange", handlePointerLockChange);
     canvas.removeEventListener("pointerdown", handleCanvasPointerDown, {
       capture: true,
     });
+    canvas.removeEventListener("contextmenu", handleCanvasContextMenu);
     releaseCursorLock();
   });
 
