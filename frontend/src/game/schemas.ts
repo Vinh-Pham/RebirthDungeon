@@ -61,6 +61,7 @@ export const InputActionSchema = z.enum([
   "moveLeft",
   "moveRight",
   "interact",
+  "toggleInventory",
   "pause",
   "toggleInspector",
 ]);
@@ -132,8 +133,62 @@ export const KeybindingsSchema = z.object({
   moveLeft: KeybindingCodesSchema,
   moveRight: KeybindingCodesSchema,
   interact: KeybindingCodesSchema,
+  toggleInventory: KeybindingCodesSchema,
   pause: KeybindingCodesSchema,
   toggleInspector: KeybindingCodesSchema,
+});
+
+export const EquipmentSlotIdSchema = z.enum([
+  "headgear",
+  "body",
+  "gloves",
+  "leggings",
+  "accessory1",
+  "accessory2",
+  "primaryWeapon",
+  "secondaryWeapon",
+]);
+
+export const ItemCategorySchema = z.enum([
+  "headgear",
+  "body",
+  "gloves",
+  "leggings",
+  "accessory",
+  "primaryWeapon",
+  "secondaryWeapon",
+  "material",
+  "consumable",
+]);
+
+export const ItemRaritySchema = z.enum(["common", "uncommon", "rare"]);
+
+export const InventoryItemDefSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().min(1),
+  category: ItemCategorySchema,
+  rarity: ItemRaritySchema,
+  maxStack: z.number().int().positive(),
+  iconPath: z.string().min(1).optional(),
+});
+
+export const InventoryStackSchema = z.object({
+  itemId: z.string().min(1),
+  quantity: z.number().int().positive(),
+});
+
+export const InventoryConfigSchema = z.object({
+  cols: z.number().int().positive(),
+  rows: z.number().int().positive(),
+  slotCount: z.number().int().positive(),
+});
+
+export const LootConfigSchema = z.object({
+  spiderCobwebMin: z.number().int().positive(),
+  spiderCobwebMax: z.number().int().positive(),
+  pickupRange: z.number().positive(),
+  pickupFocusDot: z.number().min(-1).max(1),
 });
 
 export type Vec3Config = z.infer<typeof Vec3Schema>;
@@ -149,6 +204,13 @@ export type SwordAttackVariant = z.infer<typeof SwordAttackVariantSchema>;
 export type SwordAttackMove = z.infer<typeof SwordAttackMoveSchema>;
 export type MeleeConfig = z.infer<typeof MeleeConfigSchema>;
 export type ViewmodelConfig = z.infer<typeof ViewmodelConfigSchema>;
+export type EquipmentSlotId = z.infer<typeof EquipmentSlotIdSchema>;
+export type ItemCategory = z.infer<typeof ItemCategorySchema>;
+export type ItemRarity = z.infer<typeof ItemRaritySchema>;
+export type InventoryItemDef = z.infer<typeof InventoryItemDefSchema>;
+export type InventoryStack = z.infer<typeof InventoryStackSchema>;
+export type InventoryConfig = z.infer<typeof InventoryConfigSchema>;
+export type LootConfig = z.infer<typeof LootConfigSchema>;
 
 /**
  * Validated static RPG and dungeon configuration parsed once at startup via Zod v4.
@@ -204,9 +266,70 @@ export const DEFAULT_KEYBINDINGS: Keybindings = KeybindingsSchema.parse({
   moveLeft: ["KeyA", "ArrowLeft"],
   moveRight: ["KeyD", "ArrowRight"],
   interact: ["KeyE"],
+  toggleInventory: ["KeyI"],
   pause: ["Escape"],
   toggleInspector: ["F1"],
 });
+
+export const INVENTORY_CONFIG: InventoryConfig = InventoryConfigSchema.parse({
+  cols: 5,
+  rows: 4,
+  slotCount: 20,
+});
+
+export const LOOT_CONFIG: LootConfig = LootConfigSchema.parse({
+  spiderCobwebMin: 1,
+  spiderCobwebMax: 5,
+  pickupRange: 3.4,
+  pickupFocusDot: 0.72,
+});
+
+export const ITEM_CATALOG: Record<string, InventoryItemDef> = z
+  .record(z.string(), InventoryItemDefSchema)
+  .parse({
+    cobweb: {
+      id: "cobweb",
+      name: "Cobweb",
+      description:
+        "Sticky silver-spun silk harvested from a Giant Black Spider. Useful for alchemy and dungeon crafting.",
+      category: "material",
+      rarity: "common",
+      maxStack: 99,
+      iconPath: "/icons/cobweb.png",
+    },
+    iron_broadsword: {
+      id: "iron_broadsword",
+      name: "Iron Broadsword",
+      description:
+        "A balanced steel-and-brass dungeon blade capable of a 3-hit combo and close defensive guarding.",
+      category: "primaryWeapon",
+      rarity: "uncommon",
+      maxStack: 1,
+    },
+  });
+
+export function canEquipItemInSlot(
+  itemDef: InventoryItemDef,
+  slotId: EquipmentSlotId,
+): boolean {
+  switch (slotId) {
+    case "headgear":
+      return itemDef.category === "headgear";
+    case "body":
+      return itemDef.category === "body";
+    case "gloves":
+      return itemDef.category === "gloves";
+    case "leggings":
+      return itemDef.category === "leggings";
+    case "accessory1":
+    case "accessory2":
+      return itemDef.category === "accessory";
+    case "primaryWeapon":
+      return itemDef.category === "primaryWeapon";
+    case "secondaryWeapon":
+      return itemDef.category === "secondaryWeapon";
+  }
+}
 
 export const VIEWMODEL_CONFIG: ViewmodelConfig = ViewmodelConfigSchema.parse({
   basePosition: { x: 0.3, y: -0.25, z: 0.68 },

@@ -2,24 +2,41 @@ import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
 import {
+  canEquipItemInSlot,
   DEFAULT_KEYBINDINGS,
   GameSettingsSchema,
   GIANT_SPIDER_CONFIG,
+  INVENTORY_CONFIG,
+  ITEM_CATALOG,
   KeybindingsSchema,
   PLAYER_CONFIG,
+  type EquipmentSlotId,
   type InputAction,
+  type InventoryStack,
   type Keybindings,
   type PlayerState,
 } from "@/game/schemas";
 
+export type InventorySlotLocation =
+  | { kind: "grid"; index: number }
+  | { kind: "equipment"; slotId: EquipmentSlotId };
+
 export interface InteractionPromptState {
   visible: boolean;
+  kind: "door" | "pickup";
   key: string;
   label: string;
   description: string;
   doorOpen: boolean;
   isAnimating: boolean;
   blocked: boolean;
+}
+
+export interface PickupNoticeState {
+  itemId: string;
+  itemName: string;
+  quantity: number;
+  seq: number;
 }
 
 export interface CombatHudState {
@@ -56,6 +73,7 @@ export interface EngineSubsystemState {
 
 interface GameStoreState {
   paused: boolean;
+  inventoryOpen: boolean;
   inspectorOpen: boolean;
   mouseSensitivity: number;
   keybindings: Keybindings;
@@ -63,9 +81,13 @@ interface GameStoreState {
   prompt: InteractionPromptState;
   combat: CombatHudState;
   subsystems: EngineSubsystemState;
+  inventorySlots: (InventoryStack | null)[];
+  equipmentSlots: Record<EquipmentSlotId, InventoryStack | null>;
+  pickupNotice: PickupNoticeState | null;
 
   // Actions called by Babylon 60 FPS loop (via useGameStore.getState()) or React UI
   setPaused: (paused: boolean) => void;
+  setInventoryOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setMouseSensitivity: (sensitivity: number) => void;
   setActionKeys: (action: InputAction, codes: string[]) => void;
@@ -84,11 +106,18 @@ interface GameStoreState {
   setNavMeshPathNodes: (count: number) => void;
   setPlayerState: (state: PlayerState) => void;
   setEcsEntities: (count: number) => void;
+  addItemToInventory: (itemId: string, quantity: number) => number;
+  moveInventoryItem: (
+    from: InventorySlotLocation,
+    to: InventorySlotLocation,
+  ) => boolean;
+  clearPickupNotice: () => void;
   resetCombatStats: () => void;
 }
 
 const INITIAL_PROMPT: InteractionPromptState = {
   visible: false,
+  kind: "door",
   key: "E",
   label: "",
   description: "",
@@ -122,6 +151,26 @@ const INITIAL_PLAYER: PlayerHudState = {
   state: "idle",
 };
 
+function createEmptyInventorySlots(): (InventoryStack | null)[] {
+  return Array.from({ length: INVENTORY_CONFIG.slotCount }, () => null);
+}
+
+function createInitialEquipmentSlots(): Record<
+  EquipmentSlotId,
+  InventoryStack | null
+> {
+  return {
+    headgear: null,
+    body: null,
+    gloves: null,
+    leggings: null,
+    accessory1: null,
+    accessory2: null,
+    primaryWeapon: { itemId: "iron_broadsword", quantity: 1 },
+    secondaryWeapon: null,
+  };
+}
+
 function cloneDefaultKeybindings(): Keybindings {
   return {
     moveForward: [...DEFAULT_KEYBINDINGS.moveForward],
@@ -129,14 +178,18 @@ function cloneDefaultKeybindings(): Keybindings {
     moveLeft: [...DEFAULT_KEYBINDINGS.moveLeft],
     moveRight: [...DEFAULT_KEYBINDINGS.moveRight],
     interact: [...DEFAULT_KEYBINDINGS.interact],
+    toggleInventory: [...DEFAULT_KEYBINDINGS.toggleInventory],
     pause: [...DEFAULT_KEYBINDINGS.pause],
     toggleInspector: [...DEFAULT_KEYBINDINGS.toggleInspector],
   };
 }
 
+let pickupNoticeSeq = 0;
+
 export const useGameStore = create<GameStoreState>()(
   immer((set) => ({
     paused: false,
+    inventoryOpen: false,
     inspectorOpen: false,
     mouseSensitivity: PLAYER_CONFIG.mouseSensitivity,
     keybindings: cloneDefaultKeybindings(),
@@ -149,10 +202,18 @@ export const useGameStore = create<GameStoreState>()(
       navMeshPathNodes: 0,
       ecsEntities: 0,
     },
+    inventorySlots: createEmptyInventorySlots(),
+    equipmentSlots: createInitialEquipmentSlots(),
+    pickupNotice: null,
 
     setPaused: (paused) =>
       set((state) => {
         state.paused = paused;
+      }),
+
+    setInventoryOpen: (open) =>
+      set((state) => {
+        state.inventoryOpen = open;
       }),
 
     setInspectorOpen: (open) =>
@@ -191,6 +252,7 @@ export const useGameStore = create<GameStoreState>()(
       set((state) => {
         if (
           state.prompt.visible === prompt.visible &&
+          state.prompt.kind === prompt.kind &&
           state.prompt.label === prompt.label &&
           state.prompt.description === prompt.description &&
           state.prompt.doorOpen === prompt.doorOpen &&
@@ -300,11 +362,156 @@ export const useGameStore = create<GameStoreState>()(
         }
       }),
 
+    addItemToInventory: (itemId, quantity) => {
+      const def = ITEM_CATALOG[itemId];
+      if (!def || quantity <= 0) {
+        return 0;
+      }
+
+      let added = 0;
+      set((state) => {
+        let remaining = quantity;
+
+        // 1. Merge into existing partial stacks first
+        for (let i = 0; i < state.inventorySlots.length && remaining > 0; i++) {
+          const slot = state.inventorySlots[i];
+          if (slot && slot.itemId === itemId && slot.quantity < def.maxStack) {
+            const space = def.maxStack - slot.quantity;
+            const take = Math.min(space, remaining);
+            slot.quantity += take;
+            remaining -= take;
+            added += take;
+          }
+        }
+
+        // 2. Fill empty inventory grid slots
+        for (let i = 0; i < state.inventorySlots.length && remaining > 0; i++) {
+          if (state.inventorySlots[i] === null) {
+            const take = Math.min(def.maxStack, remaining);
+            state.inventorySlots[i] = { itemId, quantity: take };
+            remaining -= take;
+            added += take;
+          }
+        }
+
+        if (added > 0) {
+          pickupNoticeSeq += 1;
+          state.pickupNotice = {
+            itemId,
+            itemName: def.name,
+            quantity: added,
+            seq: pickupNoticeSeq,
+          };
+        }
+      });
+
+      return added;
+    },
+
+    moveInventoryItem: (from, to) => {
+      if (
+        from.kind === to.kind &&
+        ((from.kind === "grid" && to.kind === "grid" && from.index === to.index) ||
+          (from.kind === "equipment" &&
+            to.kind === "equipment" &&
+            from.slotId === to.slotId))
+      ) {
+        return false;
+      }
+
+      let moved = false;
+      set((state) => {
+        const readSlot = (loc: InventorySlotLocation): InventoryStack | null =>
+          loc.kind === "grid"
+            ? (state.inventorySlots[loc.index] ?? null)
+            : state.equipmentSlots[loc.slotId];
+
+        const writeSlot = (
+          loc: InventorySlotLocation,
+          val: InventoryStack | null,
+        ) => {
+          if (loc.kind === "grid") {
+            if (loc.index >= 0 && loc.index < state.inventorySlots.length) {
+              state.inventorySlots[loc.index] = val;
+            }
+          } else {
+            state.equipmentSlots[loc.slotId] = val;
+          }
+        };
+
+        const sourceStack = readSlot(from);
+        if (!sourceStack) {
+          return;
+        }
+        const sourceDef = ITEM_CATALOG[sourceStack.itemId];
+        if (!sourceDef) {
+          return;
+        }
+
+        const targetStack = readSlot(to);
+        const targetDef = targetStack ? ITEM_CATALOG[targetStack.itemId] : null;
+
+        // Validate equipment slot compatibility in both directions
+        if (to.kind === "equipment" && !canEquipItemInSlot(sourceDef, to.slotId)) {
+          return;
+        }
+        if (
+          from.kind === "equipment" &&
+          targetDef &&
+          !canEquipItemInSlot(targetDef, from.slotId)
+        ) {
+          return;
+        }
+
+        // Stack merge when dropping identical stackable items onto a grid slot
+        if (
+          to.kind === "grid" &&
+          targetStack &&
+          targetStack.itemId === sourceStack.itemId &&
+          targetStack.quantity < sourceDef.maxStack
+        ) {
+          const space = sourceDef.maxStack - targetStack.quantity;
+          const transfer = Math.min(space, sourceStack.quantity);
+          targetStack.quantity += transfer;
+          sourceStack.quantity -= transfer;
+          if (sourceStack.quantity <= 0) {
+            writeSlot(from, null);
+          }
+          moved = true;
+          return;
+        }
+
+        // Otherwise move or swap cleanly
+        const srcCopy: InventoryStack = {
+          itemId: sourceStack.itemId,
+          quantity: sourceStack.quantity,
+        };
+        const dstCopy: InventoryStack | null = targetStack
+          ? { itemId: targetStack.itemId, quantity: targetStack.quantity }
+          : null;
+
+        writeSlot(to, srcCopy);
+        writeSlot(from, dstCopy);
+        moved = true;
+      });
+
+      return moved;
+    },
+
+    clearPickupNotice: () =>
+      set((state) => {
+        state.pickupNotice = null;
+      }),
+
     resetCombatStats: () =>
       set((state) => {
+        state.inventoryOpen = false;
         state.player = { ...INITIAL_PLAYER };
         state.combat = { ...INITIAL_COMBAT };
         state.prompt = { ...INITIAL_PROMPT };
+        state.inventorySlots = createEmptyInventorySlots();
+        state.equipmentSlots = createInitialEquipmentSlots();
+        state.pickupNotice = null;
       }),
   })),
 );

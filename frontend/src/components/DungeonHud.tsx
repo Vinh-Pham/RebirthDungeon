@@ -1,11 +1,14 @@
+import { useEffect } from "react";
 import {
   DoorClosed,
   DoorOpen,
   Heart,
   LoaderCircle,
+  PackageCheck,
   Shield,
   ShieldCheck,
   Skull,
+  Sparkles,
   Swords,
   TriangleAlert,
 } from "lucide-react";
@@ -26,18 +29,31 @@ import {
   ProgressValue,
 } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { formatKeyCode } from "@/game/schemas";
+import { formatKeyCode, ITEM_CATALOG } from "@/game/schemas";
 import { useGameStore } from "@/store/gameStore";
 
 export function DungeonHud() {
   const paused = useGameStore((s) => s.paused);
+  const inventoryOpen = useGameStore((s) => s.inventoryOpen);
   const inspectorOpen = useGameStore((s) => s.inspectorOpen);
   const prompt = useGameStore((s) => s.prompt);
   const combat = useGameStore((s) => s.combat);
   const player = useGameStore((s) => s.player);
   const keybindings = useGameStore((s) => s.keybindings);
+  const pickupNotice = useGameStore((s) => s.pickupNotice);
+  const clearPickupNotice = useGameStore((s) => s.clearPickupNotice);
 
-  const hudHidden = paused || inspectorOpen;
+  useEffect(() => {
+    if (!pickupNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      clearPickupNotice();
+    }, 2800);
+    return () => window.clearTimeout(timer);
+  }, [pickupNotice, clearPickupNotice]);
+
+  const hudHidden = paused || inventoryOpen || inspectorOpen;
   const hpPercent = Math.round((player.hp / player.maxHp) * 100);
   const spiderHpPercent = Math.round(
     (combat.spiderHp / Math.max(1, combat.spiderMaxHp)) * 100,
@@ -51,8 +67,10 @@ export function DungeonHud() {
   const moveBackKey = formatKeyCode(keybindings.moveBackward[0] ?? "KeyS");
   const moveRightKey = formatKeyCode(keybindings.moveRight[0] ?? "KeyD");
   const interactKey = formatKeyCode(keybindings.interact[0] ?? "KeyE");
+  const inventoryKey = formatKeyCode(keybindings.toggleInventory[0] ?? "KeyI");
   const pauseKey = formatKeyCode(keybindings.pause[0] ?? "Escape");
   const inspectorKey = formatKeyCode(keybindings.toggleInspector[0] ?? "F1");
+  const pickupDef = pickupNotice ? ITEM_CATALOG[pickupNotice.itemId] : null;
 
   return (
     <>
@@ -188,7 +206,31 @@ export function DungeonHud() {
         </div>
       )}
 
-      {/* Contextual interaction prompt when approaching the dungeon door */}
+      {/* Transient item pickup confirmation badge */}
+      {!hudHidden && pickupNotice && (
+        <div
+          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 animate-in fade-in slide-in-from-top-2 duration-150"
+          role="status"
+          aria-live="polite"
+        >
+          <Badge variant="secondary" className="gap-1.5 bg-card/85 px-2.5 py-1 backdrop-blur-md">
+            {pickupDef?.iconPath ? (
+              <img
+                src={pickupDef.iconPath}
+                alt={pickupNotice.itemName}
+                className="size-4 object-contain"
+              />
+            ) : (
+              <PackageCheck data-icon="inline-start" />
+            )}
+            <span>
+              Picked up {pickupNotice.itemName} ×{pickupNotice.quantity}
+            </span>
+          </Badge>
+        </div>
+      )}
+
+      {/* Contextual interaction prompt when approaching the dungeon door or focused loot */}
       {!hudHidden && prompt.visible && (
         <div
           className="pointer-events-none fixed bottom-16 left-1/2 w-max max-w-sm -translate-x-1/2 animate-in fade-in slide-in-from-bottom-2 duration-150"
@@ -201,7 +243,9 @@ export function DungeonHud() {
             className="bg-card/85 shadow-lg backdrop-blur-md"
           >
             <ItemMedia variant="icon">
-              {prompt.isAnimating ? (
+              {prompt.kind === "pickup" ? (
+                <Sparkles className="text-primary" />
+              ) : prompt.isAnimating ? (
                 <LoaderCircle className="animate-spin text-primary" />
               ) : prompt.doorOpen ? (
                 <DoorOpen className="text-primary" />
@@ -279,7 +323,14 @@ export function DungeonHud() {
 
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Kbd>{interactKey}</Kbd>
-              <span>Door</span>
+              <span>Interact</span>
+            </div>
+
+            <Separator orientation="vertical" className="h-3.5" />
+
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Kbd>{inventoryKey}</Kbd>
+              <span>Inventory</span>
             </div>
 
             <Separator orientation="vertical" className="h-3.5" />

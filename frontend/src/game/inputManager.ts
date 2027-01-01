@@ -1,7 +1,7 @@
 import { type InputAction, type Keybindings } from "@/game/schemas";
 import { useGameStore } from "@/store/gameStore";
 
-export type InputContext = "gameplay" | "paused" | "inspector";
+export type InputContext = "gameplay" | "paused" | "inspector" | "inventory";
 
 export type ActionListener = (event: KeyboardEvent) => void;
 
@@ -22,10 +22,12 @@ const CONTEXT_ALLOWED_ACTIONS: Record<InputContext, ReadonlySet<InputAction>> = 
     "moveLeft",
     "moveRight",
     "interact",
+    "toggleInventory",
     "pause",
     "toggleInspector",
   ]),
   paused: new Set<InputAction>(["pause", "toggleInspector"]),
+  inventory: new Set<InputAction>(["toggleInventory", "pause", "toggleInspector"]),
   inspector: new Set<InputAction>(["pause", "toggleInspector"]),
 };
 

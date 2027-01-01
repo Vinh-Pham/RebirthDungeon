@@ -10,6 +10,12 @@
         "--root",
         "/Users/vinhpham/Projects/rebirth-dungeon"
       ]
+    },
+    "krita": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "/Users/vinhpham/Downloads/krita-mcp/mcp_server.py"
+      ]
     }
   }
 }

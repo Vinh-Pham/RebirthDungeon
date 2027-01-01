@@ -18,6 +18,10 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 
 import { CursorService } from "../../bindings/changeme";
+import {
+  createDungeonLootManager,
+  type WorldLootPickup,
+} from "@/game/createDungeonLoot";
 import { createDungeonSpider } from "@/game/createDungeonSpider";
 import { createDungeonTorches } from "@/game/createDungeonTorches";
 import { createFirstPersonSword } from "@/game/createFirstPersonSword";
@@ -61,6 +65,8 @@ let cursorLockEpoch = 0;
 export interface DungeonSceneController {
   pause: () => void;
   resume: () => void;
+  setInventoryOpen: (open: boolean) => void;
+  toggleInventory: () => void;
   toggleInspector: () => Promise<void>;
   resetRun: () => void;
 }
@@ -568,6 +574,12 @@ export function createDungeonScene(
 
   useGameStore.getState().setEcsEntities(ecsWorld.entities.length);
 
+  const lootManager = createDungeonLootManager(scene, ecsWorld, (count) => {
+    useGameStore.getState().setEcsEntities(count);
+  });
+  let spiderDroppedLoot = false;
+  let focusedLoot: WorldLootPickup | null = null;
+
   const dungeonSpider = createDungeonSpider(
     scene,
     {
@@ -618,6 +630,7 @@ export function createDungeonScene(
   );
 
   let isPaused = false;
+  let isInventoryOpen = false;
   let pauseOpenedAt = 0;
   let wasBrowserPointerLocked = false;
   let nativeCursorLocked = false;
@@ -626,11 +639,16 @@ export function createDungeonScene(
   const sceneLockEpoch = ++cursorLockEpoch;
   const input = createInputManager("gameplay");
 
+  const isOverlayActive = () =>
+    isPaused || isInventoryOpen || inspectorHandle !== null;
+
   const syncInputContext = () => {
     if (inspectorHandle !== null) {
       input.setContext("inspector");
     } else if (isPaused) {
       input.setContext("paused");
+    } else if (isInventoryOpen) {
+      input.setContext("inventory");
     } else {
       input.setContext("gameplay");
     }
@@ -644,7 +662,7 @@ export function createDungeonScene(
   };
 
   const applyLookDelta = (dx: number, dy: number) => {
-    if (isPaused || disposed || inspectorHandle !== null) {
+    if (disposed || isOverlayActive()) {
       return;
     }
     if (
@@ -667,9 +685,8 @@ export function createDungeonScene(
 
   const tryRequestBrowserPointerLock = () => {
     if (
-      isPaused ||
       disposed ||
-      inspectorHandle !== null ||
+      isOverlayActive() ||
       nativeCursorLocked ||
       document.pointerLockElement === canvas
     ) {
@@ -700,7 +717,7 @@ export function createDungeonScene(
   };
 
   const requestCursorLock = () => {
-    if (isPaused || disposed || inspectorHandle !== null) {
+    if (disposed || isOverlayActive()) {
       return;
     }
     void CursorService.SetLocked(true)
@@ -708,7 +725,7 @@ export function createDungeonScene(
         if (disposed || sceneLockEpoch !== cursorLockEpoch) {
           return;
         }
-        if (isPaused || inspectorHandle !== null) {
+        if (isOverlayActive()) {
           if (locked) {
             void CursorService.SetLocked(false).catch(() => {});
           }
@@ -723,8 +740,7 @@ export function createDungeonScene(
       .catch(() => {
         if (
           disposed ||
-          isPaused ||
-          inspectorHandle !== null ||
+          isOverlayActive() ||
           sceneLockEpoch !== cursorLockEpoch
         ) {
           return;
@@ -754,9 +770,14 @@ export function createDungeonScene(
     if (isPaused) {
       pauseOpenedAt = performance.now();
       wasBrowserPointerLocked = false;
+      if (isInventoryOpen) {
+        isInventoryOpen = false;
+        useGameStore.getState().setInventoryOpen(false);
+      }
       releaseCursorLock();
       useGameStore.getState().setPrompt({
         visible: false,
+        kind: "door",
         key: formatKeyCode(useGameStore.getState().keybindings.interact[0] ?? "KeyE"),
         label: "",
         description: "",
@@ -766,13 +787,50 @@ export function createDungeonScene(
       });
     } else {
       canvas.focus({ preventScroll: true });
-      if (acquireLock && inspectorHandle === null) {
+      if (acquireLock && !isInventoryOpen && inspectorHandle === null) {
         requestCursorLock();
       }
     }
 
     syncInputContext();
     useGameStore.getState().setPaused(isPaused);
+  };
+
+  const setInventoryOpenState = (nextOpen: boolean, acquireLock: boolean) => {
+    if (isInventoryOpen === nextOpen || disposed) {
+      return;
+    }
+    isInventoryOpen = nextOpen;
+    lastMouseX = null;
+    lastMouseY = null;
+    clearMovementInput();
+
+    if (isInventoryOpen) {
+      wasBrowserPointerLocked = false;
+      if (isPaused) {
+        isPaused = false;
+        useGameStore.getState().setPaused(false);
+      }
+      releaseCursorLock();
+      useGameStore.getState().setPrompt({
+        visible: false,
+        kind: "door",
+        key: formatKeyCode(useGameStore.getState().keybindings.interact[0] ?? "KeyE"),
+        label: "",
+        description: "",
+        doorOpen: doorTargetOpen,
+        isAnimating: doorIsAnimating,
+        blocked: false,
+      });
+    } else {
+      canvas.focus({ preventScroll: true });
+      if (acquireLock && !isPaused && inspectorHandle === null) {
+        requestCursorLock();
+      }
+    }
+
+    syncInputContext();
+    useGameStore.getState().setInventoryOpen(isInventoryOpen);
   };
 
   const toggleInspector = async () => {
@@ -794,10 +852,13 @@ export function createDungeonScene(
 
     inspectorLoading = true;
     try {
-      // Unlock cursor & close pause menu overlay so the Inspector is freely interactive
+      // Unlock cursor & close overlay dialogs so the Inspector is freely interactive
       releaseCursorLock();
       if (isPaused) {
         setPausedState(false, false);
+      }
+      if (isInventoryOpen) {
+        setInventoryOpenState(false, false);
       }
       inspectorHandle = await openBabylonInspector(scene);
       if (disposed) {
@@ -841,6 +902,12 @@ export function createDungeonScene(
     camera.rotation.z = 0;
     physicsWorld.resetPlayerPosition(playerSpawn);
     dungeonSpider.reset();
+    spiderDroppedLoot = false;
+    focusedLoot = null;
+    lootManager.clear();
+    if (isInventoryOpen) {
+      setInventoryOpenState(false, false);
+    }
     if (playerEntity.health) {
       playerEntity.health.hp = PLAYER_CONFIG.maxHp;
     }
@@ -865,6 +932,10 @@ export function createDungeonScene(
     lastMouseY = null;
   };
   window.__rebirthRequestPause = () => {
+    if (isInventoryOpen) {
+      setInventoryOpenState(false, true);
+      return;
+    }
     if (!isPaused && inspectorHandle === null) {
       setPausedState(true, false);
     }
@@ -877,6 +948,12 @@ export function createDungeonScene(
         return;
       }
       setPausedState(false, true);
+    },
+    setInventoryOpen: (open: boolean) => setInventoryOpenState(open, true),
+    toggleInventory: () => {
+      if (!isPaused && inspectorHandle === null) {
+        setInventoryOpenState(!isInventoryOpen, true);
+      }
     },
     toggleInspector,
     resetRun,
@@ -900,7 +977,7 @@ export function createDungeonScene(
   };
 
   const handleMouseMove = (event: MouseEvent) => {
-    if (isPaused || disposed || nativeCursorLocked || inspectorHandle !== null) {
+    if (disposed || nativeCursorLocked || isOverlayActive()) {
       return;
     }
 
@@ -923,7 +1000,7 @@ export function createDungeonScene(
   };
 
   const handleCanvasPointerDown = (event: PointerEvent) => {
-    if (isPaused || disposed || inspectorHandle !== null) {
+    if (disposed || isOverlayActive()) {
       return;
     }
     canvas.focus({ preventScroll: true });
@@ -948,7 +1025,7 @@ export function createDungeonScene(
   };
 
   const handleCanvasContextMenu = (event: MouseEvent) => {
-    if (!isPaused && inspectorHandle === null) {
+    if (!isOverlayActive()) {
       event.preventDefault();
     }
   };
@@ -961,7 +1038,7 @@ export function createDungeonScene(
       lastMouseY = null;
     } else if (wasBrowserPointerLocked) {
       wasBrowserPointerLocked = false;
-      if (!isPaused && !nativeCursorLocked && inspectorHandle === null) {
+      if (!nativeCursorLocked && !isOverlayActive()) {
         setPausedState(true, false);
       }
     }
@@ -982,9 +1059,20 @@ export function createDungeonScene(
     void toggleInspector();
   });
 
+  input.onAction("toggleInventory", () => {
+    if (inspectorHandle !== null || isPaused) {
+      return;
+    }
+    setInventoryOpenState(!isInventoryOpen, true);
+  });
+
   input.onAction("pause", () => {
     if (inspectorHandle !== null) {
       void toggleInspector();
+      return;
+    }
+    if (isInventoryOpen) {
+      setInventoryOpenState(false, true);
       return;
     }
     if (!isPaused) {
@@ -995,6 +1083,16 @@ export function createDungeonScene(
   });
 
   input.onAction("interact", () => {
+    // Prioritize picking up a focused world loot item (e.g., Cobweb)
+    const collected = lootManager.collectFocused();
+    if (collected) {
+      useGameStore
+        .getState()
+        .addItemToInventory(collected.itemId, collected.quantity);
+      focusedLoot = null;
+      return;
+    }
+
     if (!isPlayerInDoorRange()) {
       return;
     }
@@ -1043,9 +1141,10 @@ export function createDungeonScene(
     }
 
     // Step player movement + spider knockback via Havok PhysicsCharacterController
+    const isFrozen = isPaused || isInventoryOpen;
     const prevCamX = camera.position.x;
     const prevCamZ = camera.position.z;
-    if (!isPaused) {
+    if (!isFrozen) {
       if (physicsWorld.isReady()) {
         const nextEyePos = physicsWorld.stepPlayer(
           dt,
@@ -1074,8 +1173,13 @@ export function createDungeonScene(
       }
     }
 
+    // Sync equipped primary weapon visibility with the first-person broadsword viewmodel
+    firstPersonSword.setVisible(
+      useGameStore.getState().equipmentSlots.primaryWeapon !== null,
+    );
+
     // Sync player, door, and spider components into Miniplex ECS and run ECS systems
-    if (!isPaused && inspectorHandle === null) {
+    if (!isFrozen && inspectorHandle === null) {
       const actualVx = dt > 0 ? (camera.position.x - prevCamX) / dt : 0;
       const actualVz = dt > 0 ? (camera.position.z - prevCamZ) / dt : 0;
       if (playerEntity.transform) {
@@ -1131,6 +1235,14 @@ export function createDungeonScene(
               useGameStore
                 .getState()
                 .recordEnemyHit(result.dealt, result.hp, result.dead);
+              if (result.dead && !spiderDroppedLoot) {
+                spiderDroppedLoot = true;
+                lootManager.spawnSpiderCobwebDrop(
+                  dungeonSpider.getPosition(),
+                  camera.position,
+                  elapsed,
+                );
+              }
             }
           }
         },
@@ -1138,7 +1250,7 @@ export function createDungeonScene(
     }
 
     // Brief camera impact roll shake + spring-back pitch recoil when struck by the spider
-    if (!isPaused && hitShakeTimer > 0) {
+    if (!isFrozen && hitShakeTimer > 0) {
       hitShakeTimer = Math.max(0, hitShakeTimer - dt);
       const trauma = hitShakeTimer / HIT_SHAKE_DURATION;
       camera.rotation.z = Math.sin(hitShakeTimer * 58) * 0.055 * trauma;
@@ -1163,12 +1275,12 @@ export function createDungeonScene(
       }
     }
 
-    if (!isPaused && hitFlashIntensity > 0) {
+    if (!isFrozen && hitFlashIntensity > 0) {
       hitFlashIntensity = Math.max(0, hitFlashIntensity - dt * 2.4);
       useGameStore.getState().setHitFlashIntensity(hitFlashIntensity);
     }
 
-    if (!isPaused && blockFlashIntensity > 0) {
+    if (!isFrozen && blockFlashIntensity > 0) {
       blockFlashIntensity = Math.max(
         0,
         blockFlashIntensity - dt / DEFEND_CONFIG.blockFlashDurationSec,
@@ -1176,7 +1288,7 @@ export function createDungeonScene(
       useGameStore.getState().setBlockFlashIntensity(blockFlashIntensity);
     }
 
-    if (!isPaused && hitMarkerIntensity > 0) {
+    if (!isFrozen && hitMarkerIntensity > 0) {
       hitMarkerIntensity = Math.max(
         0,
         hitMarkerIntensity - dt / MELEE_CONFIG.hitMarkerDurationSec,
@@ -1184,8 +1296,8 @@ export function createDungeonScene(
       useGameStore.getState().setHitMarkerIntensity(hitMarkerIntensity);
     }
 
-    // Animate door swing smoothly with cubic ease-in-out (frozen while paused)
-    if (!isPaused && doorIsAnimating) {
+    // Animate door swing smoothly with cubic ease-in-out (frozen while paused/inventory open)
+    if (!isFrozen && doorIsAnimating) {
       const step = dt / DUNGEON_CONFIG.doorAnimDuration;
       if (doorTargetOpen) {
         doorAnimProgress = Math.min(1, doorAnimProgress + step);
@@ -1218,7 +1330,7 @@ export function createDungeonScene(
       elapsed,
       playerPosition: camera.position,
       doorOpen: !doorBlocked,
-      isPaused,
+      isPaused: isFrozen,
       navMesh,
     });
 
@@ -1233,16 +1345,31 @@ export function createDungeonScene(
       f.light.intensity = f.base * (1 + wave);
     }
 
-    if (isPaused || inspectorHandle !== null) {
+    if (isOverlayActive()) {
       return;
     }
+
+    // Update world loot pickups & focus targeting (Cobweb drops)
+    focusedLoot = lootManager.update(camera, elapsed, !doorBlocked);
 
     // Update proximity interaction prompt in Zustand store
     const interactKeyLabel = formatKeyCode(
       useGameStore.getState().keybindings.interact[0] ?? "KeyE",
     );
-    const inRange = isPlayerInDoorRange();
-    if (inRange) {
+    if (focusedLoot) {
+      const qtySuffix =
+        focusedLoot.quantity > 1 ? ` (×${focusedLoot.quantity})` : "";
+      useGameStore.getState().setPrompt({
+        visible: true,
+        kind: "pickup",
+        key: interactKeyLabel,
+        label: `Pick Up ${focusedLoot.itemName}${qtySuffix}`,
+        description: "Store in your dungeon inventory",
+        doorOpen: doorTargetOpen,
+        isAnimating: false,
+        blocked: false,
+      });
+    } else if (isPlayerInDoorRange()) {
       const blockedClosing = doorTargetOpen && isPlayerStandingInsideDoorway();
       const label = doorIsAnimating
         ? doorTargetOpen
@@ -1263,6 +1390,7 @@ export function createDungeonScene(
 
       useGameStore.getState().setPrompt({
         visible: true,
+        kind: "door",
         key: interactKeyLabel,
         label,
         description,
@@ -1273,6 +1401,7 @@ export function createDungeonScene(
     } else {
       useGameStore.getState().setPrompt({
         visible: false,
+        kind: "door",
         key: interactKeyLabel,
         label: "",
         description: "",
@@ -1288,6 +1417,7 @@ export function createDungeonScene(
     input.dispose();
     inspectorHandle?.dispose();
     inspectorHandle = null;
+    lootManager.dispose();
     ecsWorld.clear();
     firstPersonSword.dispose();
     dungeonTorches.dispose();

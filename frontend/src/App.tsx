@@ -3,6 +3,7 @@ import type { Engine } from "@babylonjs/core/Engines/engine";
 
 import { BabylonCanvas } from "@/components/BabylonCanvas";
 import { DungeonHud } from "@/components/DungeonHud";
+import { InventoryModal } from "@/components/InventoryModal";
 import { PauseMenu } from "@/components/PauseMenu";
 import {
   createDungeonScene,
@@ -12,11 +13,16 @@ import { useGameStore } from "@/store/gameStore";
 
 function App() {
   const paused = useGameStore((s) => s.paused);
+  const inventoryOpen = useGameStore((s) => s.inventoryOpen);
   const inspectorOpen = useGameStore((s) => s.inspectorOpen);
   const controllerRef = useRef<DungeonSceneController | null>(null);
 
   const handleResume = useCallback(() => {
     controllerRef.current?.resume();
+  }, []);
+
+  const handleCloseInventory = useCallback(() => {
+    controllerRef.current?.setInventoryOpen(false);
   }, []);
 
   const handleToggleInspector = useCallback(() => {
@@ -41,9 +47,10 @@ function App() {
     <main className="relative size-full overflow-hidden">
       <BabylonCanvas
         createScene={createScene}
-        paused={paused || inspectorOpen}
+        paused={paused || inventoryOpen || inspectorOpen}
       />
       <DungeonHud />
+      <InventoryModal onClose={handleCloseInventory} />
       <PauseMenu
         onResume={handleResume}
         onToggleInspector={handleToggleInspector}

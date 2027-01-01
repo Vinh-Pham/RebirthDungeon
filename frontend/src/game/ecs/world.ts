@@ -73,9 +73,15 @@ export interface InteractableComponent {
   animating: boolean;
 }
 
+export interface LootPickupComponent {
+  itemId: string;
+  quantity: number;
+  focused: boolean;
+}
+
 export interface DungeonEntity {
   id: string;
-  kind: "player" | "enemy" | "door";
+  kind: "player" | "enemy" | "door" | "pickup";
   transform?: TransformComponent;
   velocity?: VelocityComponent;
   playerState?: PlayerStateComponent;
@@ -84,6 +90,7 @@ export interface DungeonEntity {
   health?: HealthComponent;
   enemyAI?: EnemyAIComponent;
   interactable?: InteractableComponent;
+  loot?: LootPickupComponent;
 }
 
 export type DungeonEcsWorld = World<DungeonEntity>;
