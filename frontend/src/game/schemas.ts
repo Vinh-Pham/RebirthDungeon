@@ -368,7 +368,7 @@ export const ITEM_CATALOG: Record<string, InventoryItemDef> = z
       category: "material",
       rarity: "common",
       maxStack: 99,
-      iconPath: "/icons/cobweb.png",
+      iconPath: "/icons/cobweb.webp",
     },
     iron_broadsword: {
       id: "iron_broadsword",
@@ -378,6 +378,7 @@ export const ITEM_CATALOG: Record<string, InventoryItemDef> = z
       category: "primaryWeapon",
       rarity: "uncommon",
       maxStack: 1,
+      iconPath: "/icons/broadsword.webp",
       statBonuses: {
         minDamage: 12,
         maxDamage: 24,
