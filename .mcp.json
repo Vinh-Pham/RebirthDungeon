@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "rebirth-dungeon": {
+      "type": "http",
+      "url": "http://127.0.0.1:9099/mcp"
+    },
+    "sculta": {
+      "command": "/Users/vinhpham/.local/bin/sculta-mcp",
+      "args": [
+        "--root",
+        "/Users/vinhpham/Projects/rebirth-dungeon"
+      ]
+    }
+  }
+}
